@@ -6,4 +6,16 @@
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
   --font-rounded: 'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
+
+  /* The Foodie's Lounge brand */
+  --color-primary: #3a2018;
+  --color-accent: #d9a51c;
+  --color-success: #4d8a35;
+  --color-alert: #d9362b;
+  --color-bg: #fffcf7;
+  --color-card: #ffffff;
+  --color-text: #2b1a15;
+  --color-text-secondary: #806d63;
+  --color-border: #e9ded5;
+  --color-subtle: #f5ede4;
 }

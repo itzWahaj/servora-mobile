@@ -1,1 +1,4 @@
-export { useColorScheme } from 'react-native';
+/** Force light theme for The Foodie's Lounge brand. */
+export function useColorScheme(): 'light' {
+  return 'light';
+}

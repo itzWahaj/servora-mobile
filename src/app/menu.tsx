@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Modal,
   ActivityIndicator,
+  RefreshControl,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -20,17 +21,34 @@ import {
   Sparkles,
   ShoppingBag,
   Check,
+  Clock,
+  Heart,
+  Flame,
 } from "lucide-react-native";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { useCartStore } from "@/stores/useCartStore";
+import { useFavoritesStore } from "@/stores/useFavoritesStore";
+import { usePrefsStore, type MenuFilter } from "@/stores/usePrefsStore";
 import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
+import { FavoriteButton } from "@/components/FavoriteButton";
+import { MenuSkeletonList } from "@/components/Skeleton";
 import { MenuItem, ItemModifier, CartItemModifier } from "@/types";
+
+const FILTERS: { id: MenuFilter; label: string; icon?: typeof Sparkles }[] = [
+  { id: "all", label: "All" },
+  { id: "featured", label: "Chef picks", icon: Sparkles },
+  { id: "favorites", label: "Saved", icon: Heart },
+  { id: "fast", label: "Under 20m", icon: Clock },
+  { id: "under500", label: "Under 500" },
+  { id: "spicy", label: "Spicy", icon: Flame },
+];
 
 export default function MenuScreen() {
   const router = useRouter();
   const [selectedCatId, setSelectedCatId] = useState<number | "all">("all");
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<MenuFilter>("all");
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
   const [quantity, setQuantity] = useState(1);
   const [selectedModifiers, setSelectedModifiers] = useState<CartItemModifier[]>([]);
@@ -44,19 +62,41 @@ export default function MenuScreen() {
 
   const addItem = useCartStore((s) => s.addItem);
   const itemCount = useCartStore((s) => s.getItemCount());
+  const favoriteIds = useFavoritesStore((s) => s.ids);
+  const recentSearches = usePrefsStore((s) => s.recentSearches);
+  const addRecentSearch = usePrefsStore((s) => s.addRecentSearch);
+  const clearRecentSearches = usePrefsStore((s) => s.clearRecentSearches);
 
   useEffect(() => {
     void fetchMenu();
   }, [fetchMenu]);
 
-  const filteredItems = (menuItems ?? []).filter((item) => {
-    const matchesCat =
-      selectedCatId === "all" || item.category_id === selectedCatId;
-    const matchesSearch =
-      item.name.toLowerCase().includes(search.toLowerCase()) ||
-      item.description.toLowerCase().includes(search.toLowerCase());
-    return matchesCat && matchesSearch;
-  });
+  const filteredItems = useMemo(() => {
+    return (menuItems ?? []).filter((item) => {
+      const matchesCat =
+        selectedCatId === "all" || item.category_id === selectedCatId;
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        item.name.toLowerCase().includes(q) ||
+        (item.description || "").toLowerCase().includes(q) ||
+        (item.tags || []).some((t) => t.toLowerCase().includes(q));
+
+      let matchesFilter = true;
+      if (filter === "featured") matchesFilter = item.is_featured;
+      if (filter === "favorites") matchesFilter = favoriteIds.includes(item.id);
+      if (filter === "under500") matchesFilter = item.price <= 500;
+      if (filter === "fast") matchesFilter = item.prep_time_minutes <= 20;
+      if (filter === "spicy") {
+        matchesFilter =
+          (item.tags || []).some((t) => /spicy|hot|chilli|chili/i.test(t)) ||
+          /spicy|hot|chilli/i.test(item.name) ||
+          /spicy|hot|chilli/i.test(item.description || "");
+      }
+
+      return matchesCat && matchesSearch && matchesFilter;
+    });
+  }, [menuItems, selectedCatId, search, filter, favoriteIds]);
 
   /** Size / Pieces / Flavor are single-choice; extras stay multi-select */
   const isExclusiveGroup = (groupName: string) => {
@@ -204,9 +244,78 @@ export default function MenuScreen() {
           placeholderTextColor="#806D63"
           value={search}
           onChangeText={setSearch}
+          onSubmitEditing={() => addRecentSearch(search)}
+          onBlur={() => addRecentSearch(search)}
           style={styles.searchInput}
+          returnKeyType="search"
         />
+        {search.length > 0 && (
+          <Pressable onPress={() => setSearch("")}>
+            <X size={16} color="#806D63" />
+          </Pressable>
+        )}
       </View>
+
+      {recentSearches.length > 0 && !search && (
+        <View style={styles.recentWrap}>
+          <View style={styles.recentHeader}>
+            <Text style={styles.recentLabel}>Recent</Text>
+            <Pressable onPress={clearRecentSearches}>
+              <Text style={styles.recentClear}>Clear</Text>
+            </Pressable>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.recentRow}
+          >
+            {recentSearches.map((q) => (
+              <Pressable
+                key={q}
+                style={styles.recentChip}
+                onPress={() => setSearch(q)}
+              >
+                <Clock size={12} color="#806D63" />
+                <Text style={styles.recentChipText}>{q}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterRow}
+      >
+        {FILTERS.map((f) => {
+          const active = filter === f.id;
+          const Icon = f.icon;
+          return (
+            <Pressable
+              key={f.id}
+              style={[styles.filterChip, active && styles.filterChipActive]}
+              onPress={() => setFilter(f.id)}
+            >
+              {Icon ? (
+                <Icon
+                  size={12}
+                  color={active ? "#FFFFFF" : "#806D63"}
+                  fill={f.id === "favorites" && active ? "#FFFFFF" : "transparent"}
+                />
+              ) : null}
+              <Text
+                style={[
+                  styles.filterChipText,
+                  active && styles.filterChipTextActive,
+                ]}
+              >
+                {f.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
       {/* Categories — same image + label style as Home */}
       <View style={styles.categoriesContainer}>
@@ -276,12 +385,16 @@ export default function MenuScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isLoading && menuItems.length > 0}
+            onRefresh={() => void fetchMenu({ force: true })}
+            tintColor="#3A2018"
+          />
+        }
       >
         {isLoading && menuItems.length === 0 ? (
-          <View style={styles.statusBox}>
-            <ActivityIndicator color="#3A2018" />
-            <Text style={styles.statusText}>Loading menu…</Text>
-          </View>
+          <MenuSkeletonList />
         ) : error && menuItems.length === 0 ? (
           <View style={styles.statusBox}>
             <Text style={styles.statusError}>{error}</Text>
@@ -297,7 +410,9 @@ export default function MenuScreen() {
             <Text style={styles.statusText}>
               {menuItems.length === 0
                 ? "Menu is empty. Publish items from the admin panel."
-                : "No items match your search."}
+                : filter === "favorites"
+                  ? "No saved dishes yet — tap the heart on any item."
+                  : "No items match your filters."}
             </Text>
           </View>
         ) : (
@@ -308,12 +423,23 @@ export default function MenuScreen() {
                 style={styles.itemCard}
                 onPress={() => handleOpenCustomize(item)}
               >
-                <Image
-                  source={{
-                    uri: resolveMenuImageUrl(item, categories ?? []),
-                  }}
-                  style={styles.itemImage}
-                />
+                <View style={styles.itemImageWrap}>
+                  <Image
+                    source={{
+                      uri: resolveMenuImageUrl(item, categories ?? []),
+                    }}
+                    style={styles.itemImage}
+                  />
+                  <View style={styles.favAbsolute}>
+                    <FavoriteButton itemId={item.id} size={16} />
+                  </View>
+                  <View style={styles.prepBadge}>
+                    <Clock size={10} color="#3A2018" />
+                    <Text style={styles.prepBadgeText}>
+                      {item.prep_time_minutes}m
+                    </Text>
+                  </View>
+                </View>
                 <View style={styles.itemDetails}>
                   <View style={styles.itemHeader}>
                     <Text style={styles.itemName} numberOfLines={1}>
@@ -654,6 +780,70 @@ const styles = StyleSheet.create({
   itemsGrid: {
     gap: 12,
   },
+  recentWrap: {
+    paddingHorizontal: 16,
+    marginBottom: 6,
+  },
+  recentHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginBottom: 6,
+  },
+  recentLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#806D63",
+  },
+  recentClear: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#D9A51C",
+  },
+  recentRow: {
+    gap: 8,
+  },
+  recentChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "#F5EDE4",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  recentChipText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#2B1A15",
+  },
+  filterRow: {
+    paddingHorizontal: 16,
+    gap: 8,
+    paddingBottom: 8,
+  },
+  filterChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+  },
+  filterChipActive: {
+    backgroundColor: "#3A2018",
+    borderColor: "#3A2018",
+  },
+  filterChipText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#806D63",
+  },
+  filterChipTextActive: {
+    color: "#FFFFFF",
+  },
   itemCard: {
     flexDirection: "row",
     backgroundColor: "#FFFFFF",
@@ -667,11 +857,38 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 8,
   },
+  itemImageWrap: {
+    position: "relative",
+    width: 90,
+    height: 90,
+  },
   itemImage: {
     width: 90,
     height: 90,
     borderRadius: 20,
     backgroundColor: "#F5EDE4",
+  },
+  favAbsolute: {
+    position: "absolute",
+    top: 4,
+    right: 4,
+  },
+  prepBadge: {
+    position: "absolute",
+    bottom: 4,
+    left: 4,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "rgba(255,252,247,0.95)",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  prepBadgeText: {
+    fontSize: 9,
+    fontWeight: "800",
+    color: "#3A2018",
   },
   itemDetails: {
     flex: 1,

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   View,
   Text,
@@ -7,6 +7,9 @@ import {
   StyleSheet,
   Switch,
   Linking,
+  TextInput,
+  ActivityIndicator,
+  Modal,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -17,17 +20,119 @@ import {
   ChevronRight,
   ShieldCheck,
   Globe,
+  X,
 } from "lucide-react-native";
 import { useAuthStore } from "@/stores/useAuthStore";
+import { useRestaurantStore } from "@/stores/useRestaurantStore";
+import { useFavoritesStore } from "@/stores/useFavoritesStore";
+import { fetchLoyalty } from "@/lib/api";
 import { BRAND } from "@/constants/brand";
+import type { Address, LoyaltySummary } from "@/types";
 
 export default function ProfileScreen() {
   const customer = useAuthStore((s) => s.customer);
   const addresses = useAuthStore((s) => s.addresses);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
+  const login = useAuthStore((s) => s.login);
+  const register = useAuthStore((s) => s.register);
+  const logout = useAuthStore((s) => s.logout);
+  const addAddress = useAuthStore((s) => s.addAddress);
+  const isAuthLoading = useAuthStore((s) => s.isAuthLoading);
+  const authError = useAuthStore((s) => s.authError);
+  const restaurant = useRestaurantStore((s) => s.restaurant);
+  const favoriteCount = useFavoritesStore((s) => s.ids.length);
+  const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
 
-  const [notifications, setNotifications] = React.useState(true);
+  const [notifications, setNotifications] = useState(true);
+  const [loyalty, setLoyalty] = useState<LoyaltySummary | null>(null);
+
+  React.useEffect(() => {
+    if (!customer) {
+      setLoyalty(null);
+      return;
+    }
+    void syncFavorites();
+    void fetchLoyalty()
+      .then(setLoyalty)
+      .catch(() =>
+        setLoyalty({
+          loyalty_points: customer.loyalty_points ?? 0,
+          loyalty_tier: customer.tier,
+          orders_count: customer.orders_count ?? 0,
+          lifetime_spend: customer.lifetime_spend ?? 0,
+          favorites_count: customer.favorites_count ?? favoriteCount,
+          points_per_rupees: 100,
+        })
+      );
+  }, [customer, syncFavorites, favoriteCount]);
+
+  const points = loyalty?.loyalty_points ?? customer?.loyalty_points ?? 0;
+  const tier = loyalty?.loyalty_tier ?? customer?.tier ?? "Member";
+  const orderCount = loyalty?.orders_count ?? customer?.orders_count ?? 0;
+  const lifetimeSpend =
+    loyalty?.lifetime_spend ?? customer?.lifetime_spend ?? 0;
+  const savedCount = loyalty?.favorites_count ?? favoriteCount;
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [addressModal, setAddressModal] = useState(false);
+  const [addrLabel, setAddrLabel] = useState<Address["label"]>("Home");
+  const [addrLine, setAddrLine] = useState("");
+  const [addrCity, setAddrCity] = useState("Faisalabad");
+  const [addrSaving, setAddrSaving] = useState(false);
+
+  const contactPhone = restaurant?.phone || BRAND.phone;
+  const contactAddress = restaurant?.address || BRAND.address;
+  const facebookUrl = restaurant?.facebook_url || BRAND.facebookUrl;
+  const instagramUrl = restaurant?.instagram_url || BRAND.instagramUrl;
+
+  const handleAuth = async () => {
+    setFormError(null);
+    try {
+      if (mode === "login") {
+        await login(email, password);
+      } else {
+        if (!fullName.trim()) {
+          setFormError("Full name is required");
+          return;
+        }
+        await register({
+          email,
+          password,
+          full_name: fullName,
+          phone,
+        });
+      }
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "Authentication failed");
+    }
+  };
+
+  const handleAddAddress = async () => {
+    if (!addrLine.trim()) {
+      alert("Enter a street address");
+      return;
+    }
+    setAddrSaving(true);
+    try {
+      await addAddress({
+        label: addrLabel,
+        address_line_1: addrLine,
+        city: addrCity || "Faisalabad",
+      });
+      setAddressModal(false);
+      setAddrLine("");
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Could not save address");
+    } finally {
+      setAddrSaving(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
@@ -40,7 +145,6 @@ export default function ProfileScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Profile Avatar Card */}
         <View style={styles.profileCard}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>
@@ -60,70 +164,186 @@ export default function ProfileScreen() {
           </View>
         </View>
 
-        {/* Saved Delivery Addresses */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Saved Delivery Addresses</Text>
-            <Text style={styles.addAddressText}>+ Add New</Text>
+        {customer ? (
+          <View style={styles.loyaltyCard}>
+            <View style={styles.loyaltyTop}>
+              <Text style={styles.loyaltyTier}>{tier}</Text>
+              <Text style={styles.loyaltyPoints}>{points} pts</Text>
+            </View>
+            <Text style={styles.loyaltySub}>
+              {orderCount} orders · Rs. {lifetimeSpend.toLocaleString()} spent ·{" "}
+              {savedCount} saved dishes
+            </Text>
+            <View style={styles.loyaltyBarTrack}>
+              <View
+                style={[
+                  styles.loyaltyBarFill,
+                  {
+                    width: `${Math.min(100, (orderCount % 10) * 10 || 8)}%`,
+                  },
+                ]}
+              />
+            </View>
+            <Text style={styles.loyaltyHint}>
+              Earn 1 point per Rs. 100 · unlock VIP after 20 orders
+            </Text>
           </View>
+        ) : null}
 
-          <View style={styles.addressesList}>
-            {addresses.length === 0 ? (
-              <Text style={styles.addressLine}>
-                No saved addresses yet.
-              </Text>
-            ) : (
-              addresses.map((addr) => {
-                const isSelected = selectedAddress?.id === addr.id;
-                return (
-                  <Pressable
-                    key={addr.id}
-                    style={[
-                      styles.addressRow,
-                      isSelected && styles.addressRowSelected,
-                    ]}
-                    onPress={() => setSelectedAddress(addr)}
-                  >
-                    <MapPin
-                      size={16}
-                      color={isSelected ? "#D9A51C" : "#806D63"}
-                    />
-                    <View style={styles.addressInfo}>
-                      <Text style={styles.addressName}>{addr.label}</Text>
-                      <Text style={styles.addressLine}>
-                        {addr.address_line_1}, {addr.city}
-                      </Text>
-                    </View>
-                    {isSelected && (
-                      <Text style={styles.defaultBadge}>Active</Text>
-                    )}
-                  </Pressable>
-                );
-              })
+        {!customer ? (
+          <View style={styles.sectionCard}>
+            <View style={styles.authTabs}>
+              <Pressable
+                style={[styles.authTab, mode === "login" && styles.authTabActive]}
+                onPress={() => setMode("login")}
+              >
+                <Text
+                  style={[
+                    styles.authTabText,
+                    mode === "login" && styles.authTabTextActive,
+                  ]}
+                >
+                  Sign In
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.authTab,
+                  mode === "register" && styles.authTabActive,
+                ]}
+                onPress={() => setMode("register")}
+              >
+                <Text
+                  style={[
+                    styles.authTabText,
+                    mode === "register" && styles.authTabTextActive,
+                  ]}
+                >
+                  Create Account
+                </Text>
+              </Pressable>
+            </View>
+
+            {mode === "register" ? (
+              <>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Full name"
+                  placeholderTextColor="#806D63"
+                  value={fullName}
+                  onChangeText={setFullName}
+                />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Phone (optional)"
+                  placeholderTextColor="#806D63"
+                  keyboardType="phone-pad"
+                  value={phone}
+                  onChangeText={setPhone}
+                />
+              </>
+            ) : null}
+
+            <TextInput
+              style={styles.input}
+              placeholder="Email"
+              placeholderTextColor="#806D63"
+              autoCapitalize="none"
+              keyboardType="email-address"
+              value={email}
+              onChangeText={setEmail}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Password"
+              placeholderTextColor="#806D63"
+              secureTextEntry
+              value={password}
+              onChangeText={setPassword}
+            />
+
+            {(formError || authError) && (
+              <Text style={styles.errorText}>{formError || authError}</Text>
             )}
-          </View>
-        </View>
 
-        {/* Restaurant contact */}
+            <Pressable
+              style={styles.primaryBtn}
+              onPress={handleAuth}
+              disabled={isAuthLoading}
+            >
+              {isAuthLoading ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {mode === "login" ? "Sign In" : "Create Account"}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Saved Delivery Addresses</Text>
+              <Pressable onPress={() => setAddressModal(true)}>
+                <Text style={styles.addAddressText}>+ Add New</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.addressesList}>
+              {addresses.length === 0 ? (
+                <Text style={styles.addressLine}>
+                  No saved addresses yet. Add one to checkout.
+                </Text>
+              ) : (
+                addresses.map((addr) => {
+                  const isSelected = selectedAddress?.id === addr.id;
+                  return (
+                    <Pressable
+                      key={addr.id}
+                      style={[
+                        styles.addressRow,
+                        isSelected && styles.addressRowSelected,
+                      ]}
+                      onPress={() => setSelectedAddress(addr)}
+                    >
+                      <MapPin
+                        size={16}
+                        color={isSelected ? "#D9A51C" : "#806D63"}
+                      />
+                      <View style={styles.addressInfo}>
+                        <Text style={styles.addressName}>{addr.label}</Text>
+                        <Text style={styles.addressLine}>
+                          {addr.address_line_1}, {addr.city}
+                        </Text>
+                      </View>
+                      {isSelected && (
+                        <Text style={styles.defaultBadge}>Active</Text>
+                      )}
+                    </Pressable>
+                  );
+                })
+              )}
+            </View>
+          </View>
+        )}
+
         <View style={styles.contactCard}>
-          <Text style={styles.contactHeading}>{BRAND.name}</Text>
-          <Text style={styles.contactLine}>{BRAND.address}</Text>
+          <Text style={styles.contactHeading}>
+            {restaurant?.name || BRAND.name}
+          </Text>
+          <Text style={styles.contactLine}>{contactAddress}</Text>
           <Text style={styles.contactLine}>Open {BRAND.hours}</Text>
-          <Pressable onPress={() => Linking.openURL(`tel:${BRAND.phone}`)}>
-            <Text style={styles.contactLink}>{BRAND.phone}</Text>
-          </Pressable>
-          <Pressable onPress={() => Linking.openURL(`tel:${BRAND.phoneAlt}`)}>
-            <Text style={styles.contactLink}>{BRAND.phoneAlt}</Text>
+          <Pressable onPress={() => Linking.openURL(`tel:${contactPhone}`)}>
+            <Text style={styles.contactLink}>{contactPhone}</Text>
           </Pressable>
           <Pressable onPress={() => Linking.openURL(`mailto:${BRAND.email}`)}>
             <Text style={styles.contactLink}>{BRAND.email}</Text>
           </Pressable>
         </View>
 
-        {/* Follow us */}
         <Pressable
           style={styles.facebookCard}
-          onPress={() => Linking.openURL(BRAND.facebookUrl)}
+          onPress={() => Linking.openURL(facebookUrl)}
         >
           <View style={styles.facebookLeft}>
             <View style={styles.facebookIcon}>
@@ -138,7 +358,7 @@ export default function ProfileScreen() {
         </Pressable>
         <Pressable
           style={styles.facebookCard}
-          onPress={() => Linking.openURL(BRAND.instagramUrl)}
+          onPress={() => Linking.openURL(instagramUrl)}
         >
           <View style={styles.facebookLeft}>
             <View style={styles.facebookIcon}>
@@ -152,14 +372,15 @@ export default function ProfileScreen() {
           <ChevronRight size={18} color="#3A2018" />
         </Pressable>
 
-        {/* App Settings */}
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Preferences</Text>
 
           <View style={styles.settingRow}>
             <View style={styles.settingLeft}>
               <Bell size={16} color="#806D63" />
-              <Text style={styles.settingLabel}>Order Status Push Notifications</Text>
+              <Text style={styles.settingLabel}>
+                Order Status Push Notifications
+              </Text>
             </View>
             <Switch
               value={notifications}
@@ -171,7 +392,7 @@ export default function ProfileScreen() {
 
           <Pressable
             style={styles.settingRow}
-            onPress={() => Linking.openURL(BRAND.facebookUrl)}
+            onPress={() => Linking.openURL(facebookUrl)}
           >
             <View style={styles.settingLeft}>
               <HelpCircle size={16} color="#806D63" />
@@ -189,15 +410,80 @@ export default function ProfileScreen() {
           </View>
         </View>
 
-        {/* Logout Button */}
-        <Pressable
-          style={styles.logoutBtn}
-          onPress={() => alert("Logged out of customer session.")}
-        >
-          <LogOut size={16} color="#D9362B" />
-          <Text style={styles.logoutText}>Sign Out</Text>
-        </Pressable>
+        {customer ? (
+          <Pressable
+            style={styles.logoutBtn}
+            onPress={() => {
+              void logout();
+            }}
+          >
+            <LogOut size={16} color="#D9362B" />
+            <Text style={styles.logoutText}>Sign Out</Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
+
+      <Modal visible={addressModal} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Add delivery address</Text>
+              <Pressable onPress={() => setAddressModal(false)}>
+                <X size={20} color="#3A2018" />
+              </Pressable>
+            </View>
+
+            <View style={styles.labelRow}>
+              {(["Home", "Work", "Other"] as const).map((label) => (
+                <Pressable
+                  key={label}
+                  style={[
+                    styles.labelChip,
+                    addrLabel === label && styles.labelChipActive,
+                  ]}
+                  onPress={() => setAddrLabel(label)}
+                >
+                  <Text
+                    style={[
+                      styles.labelChipText,
+                      addrLabel === label && styles.labelChipTextActive,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <TextInput
+              style={styles.input}
+              placeholder="Street address"
+              placeholderTextColor="#806D63"
+              value={addrLine}
+              onChangeText={setAddrLine}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="City"
+              placeholderTextColor="#806D63"
+              value={addrCity}
+              onChangeText={setAddrCity}
+            />
+
+            <Pressable
+              style={styles.primaryBtn}
+              onPress={handleAddAddress}
+              disabled={addrSaving}
+            >
+              {addrSaving ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>Save Address</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -235,10 +521,48 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 16,
     gap: 12,
-    shadowColor: "#3A2018",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
+  },
+  loyaltyCard: {
+    backgroundColor: "#3A2018",
+    borderRadius: 22,
+    padding: 16,
+    gap: 6,
+  },
+  loyaltyTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  loyaltyTier: {
+    fontSize: 15,
+    fontWeight: "900",
+    color: "#D9A51C",
+  },
+  loyaltyPoints: {
+    fontSize: 18,
+    fontWeight: "900",
+    color: "#FFFFFF",
+  },
+  loyaltySub: {
+    fontSize: 11,
+    color: "rgba(255,252,247,0.75)",
+  },
+  loyaltyBarTrack: {
+    height: 6,
+    backgroundColor: "rgba(255,252,247,0.15)",
+    borderRadius: 3,
+    marginTop: 6,
+    overflow: "hidden",
+  },
+  loyaltyBarFill: {
+    height: 6,
+    backgroundColor: "#D9A51C",
+    borderRadius: 3,
+  },
+  loyaltyHint: {
+    fontSize: 10,
+    color: "rgba(255,252,247,0.55)",
+    marginTop: 4,
   },
   avatar: {
     width: 52,
@@ -272,75 +596,13 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: "#806D63",
   },
-  tierBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: "rgba(217, 165, 28, 0.15)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  tierText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#D9A51C",
-  },
-  rewardCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#F5EDE4",
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-    borderRadius: 20,
-    padding: 14,
-  },
-  rewardLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    flex: 1,
-  },
-  rewardLogo: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#E9DED5",
-  },
-  rewardTitle: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#3A2018",
-  },
-  rewardSub: {
-    fontSize: 11,
-    color: "#806D63",
-    marginTop: 1,
-  },
-  pointsText: {
-    color: "#D9A51C",
-    fontWeight: "800",
-  },
-  redeemBtn: {
-    backgroundColor: "#3A2018",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  redeemBtnText: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: "#FFFFFF",
-  },
   sectionCard: {
     backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",
     borderWidth: 1,
     borderRadius: 22,
     padding: 14,
+    gap: 8,
   },
   sectionHeader: {
     flexDirection: "row",
@@ -357,6 +619,55 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "700",
     color: "#D9A51C",
+  },
+  authTabs: {
+    flexDirection: "row",
+    backgroundColor: "#F5EDE4",
+    borderRadius: 12,
+    padding: 4,
+    marginBottom: 8,
+  },
+  authTab: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    alignItems: "center",
+  },
+  authTabActive: {
+    backgroundColor: "#FFFFFF",
+  },
+  authTabText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#806D63",
+  },
+  authTabTextActive: {
+    color: "#3A2018",
+  },
+  input: {
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: "#2B1A15",
+    fontSize: 13,
+  },
+  errorText: {
+    color: "#D9362B",
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  primaryBtn: {
+    backgroundColor: "#3A2018",
+    borderRadius: 14,
+    paddingVertical: 12,
+    alignItems: "center",
+    marginTop: 4,
+  },
+  primaryBtnText: {
+    color: "#FFFFFF",
+    fontWeight: "900",
+    fontSize: 13,
   },
   addressesList: {
     gap: 8,
@@ -403,7 +714,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 20,
     padding: 14,
-    marginBottom: 4,
     gap: 4,
   },
   contactHeading: {
@@ -432,7 +742,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 20,
     padding: 14,
-    marginBottom: 4,
   },
   facebookLeft: {
     flexDirection: "row",
@@ -492,5 +801,50 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
     color: "#D9362B",
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(43, 26, 21, 0.45)",
+    justifyContent: "flex-end",
+  },
+  modalCard: {
+    backgroundColor: "#FFFCF7",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    gap: 10,
+    paddingBottom: 36,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 4,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: "900",
+    color: "#3A2018",
+  },
+  labelRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  labelChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "#F5EDE4",
+  },
+  labelChipActive: {
+    backgroundColor: "#3A2018",
+  },
+  labelChipText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#806D63",
+  },
+  labelChipTextActive: {
+    color: "#FFFFFF",
   },
 });

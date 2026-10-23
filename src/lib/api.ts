@@ -1,11 +1,131 @@
 /**
- * API client — Django backend (Postgres).
- * Set EXPO_PUBLIC_MENU_API_URL to the backend origin (default localhost:8000).
+ * API client — Django backend (Postgres + JWT).
+ * Set EXPO_PUBLIC_MENU_API_URL to the backend origin
+ * (default: live VPS matching admin DJANGO_ORIGIN).
  */
+
+import type {
+  Address,
+  CartItem,
+  CustomerOrder,
+  CustomerProfile,
+  LoyaltySummary,
+  OrderStatus,
+  PaymentMethod,
+} from "@/types";
+import { tokenDelete, tokenGet, tokenSet } from "./tokenStorage";
 
 const API_BASE =
   process.env.EXPO_PUBLIC_MENU_API_URL?.replace(/\/$/, "") ||
-  "http://localhost:8000";
+  "http://187.53.140.138:8003";
+
+const ACCESS_KEY = "fl_access_token";
+const REFRESH_KEY = "fl_refresh_token";
+
+export async function getAccessToken(): Promise<string | null> {
+  return tokenGet(ACCESS_KEY);
+}
+
+export async function saveTokens(
+  access: string,
+  refresh?: string | null
+): Promise<void> {
+  await tokenSet(ACCESS_KEY, access);
+  if (refresh) await tokenSet(REFRESH_KEY, refresh);
+}
+
+export async function clearTokens(): Promise<void> {
+  await tokenDelete(ACCESS_KEY);
+  await tokenDelete(REFRESH_KEY);
+}
+
+async function tryRefreshAccessToken(): Promise<string | null> {
+  const refresh = await tokenGet(REFRESH_KEY);
+  if (!refresh) return null;
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/jwt/refresh/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ refresh }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { access?: string; refresh?: string };
+    if (!data.access) return null;
+    await saveTokens(data.access, data.refresh);
+    return data.access;
+  } catch {
+    return null;
+  }
+}
+
+async function parseError(res: Response): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string") return body.detail;
+    if (Array.isArray(body?.non_field_errors) && body.non_field_errors[0]) {
+      return String(body.non_field_errors[0]);
+    }
+    if (body && typeof body === "object") {
+      const first = Object.values(body).flat?.() ?? Object.values(body);
+      const msg = Array.isArray(first) ? first[0] : first;
+      if (msg) return String(msg);
+    }
+  } catch {
+    /* ignore */
+  }
+  return `API error (${res.status})`;
+}
+
+async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {},
+  auth = false
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(options.headers as Record<string, string> | undefined),
+  };
+
+  if (options.body && !(options.body instanceof FormData)) {
+    headers["Content-Type"] = headers["Content-Type"] || "application/json";
+  }
+
+  if (auth) {
+    let token = await getAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    let res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+
+    if (res.status === 401) {
+      const next = await tryRefreshAccessToken();
+      if (next) {
+        headers.Authorization = `Bearer ${next}`;
+        res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+      } else {
+        await clearTokens();
+      }
+    }
+
+    if (!res.ok) throw new Error(await parseError(res));
+    if (res.status === 204) return null as T;
+    return (await res.json()) as T;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  if (!res.ok) throw new Error(await parseError(res));
+  if (res.status === 204) return null as T;
+  return (await res.json()) as T;
+}
+
+function unwrapList<T>(data: unknown): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (data && typeof data === "object" && Array.isArray((data as { results?: T[] }).results)) {
+    return (data as { results: T[] }).results;
+  }
+  return [];
+}
+
+// ── Types (API shapes) ──────────────────────────────────────────────
 
 export type MenuCatalogResponse = {
   categories: import("@/types").Category[];
@@ -19,58 +139,449 @@ export type RestaurantStatus = {
   slug: string;
   phone?: string;
   address?: string;
+  website?: string;
+  facebook_url?: string;
+  instagram_url?: string;
+  maps_url?: string;
   is_accepting_orders: boolean;
   delivery_fee: number;
   min_order_amount: number;
   estimated_delivery_minutes: number;
+  tax_rate: number;
+  digital_tax_rate: number;
 };
 
+type ApiUser = {
+  id: number;
+  email: string;
+  phone?: string | null;
+  role?: string;
+  customer_profile?: {
+    full_name?: string;
+    avatar_url?: string;
+    loyalty_points?: number;
+    loyalty_tier?: CustomerProfile["tier"];
+    orders_count?: number;
+    lifetime_spend?: number;
+    favorites_count?: number;
+  } | null;
+  staff_profile?: { full_name?: string } | null;
+};
+
+type ApiAddress = {
+  id: number;
+  label: string;
+  address_line_1: string;
+  address_line_2?: string;
+  city: string;
+  is_default?: boolean;
+};
+
+type ApiOrderItem = {
+  id?: number;
+  menu_item?: number;
+  menu_item_id?: number;
+  item_name: string;
+  unit_price: number | string;
+  quantity: number;
+  total_price: number | string;
+  notes?: string;
+  modifiers?: { modifier_name: string; price_adjustment?: number | string }[];
+};
+
+type ApiOrder = {
+  id: number;
+  order_number: string;
+  restaurant_name?: string;
+  status: OrderStatus;
+  order_type?: string;
+  subtotal?: number | string;
+  delivery_fee?: number | string;
+  tax_amount?: number | string;
+  discount_amount?: number | string;
+  tip_amount?: number | string;
+  total: number | string;
+  special_instructions?: string;
+  estimated_delivery?: string | null;
+  placed_at: string;
+  items?: ApiOrderItem[];
+  items_count?: number;
+  delivery_address?: ApiAddress | null;
+  payment_method?: PaymentMethod | null;
+  payment_status?: string | null;
+  loyalty_points_awarded?: number;
+  rating?: { score: number; comment?: string } | null;
+  customer?: { id: number; name?: string; phone?: string; email?: string };
+};
+
+// ── Mappers ─────────────────────────────────────────────────────────
+
+const LABEL_TO_UI: Record<string, Address["label"]> = {
+  home: "Home",
+  work: "Work",
+  other: "Other",
+  Home: "Home",
+  Work: "Work",
+  Other: "Other",
+};
+
+const LABEL_TO_API: Record<Address["label"], string> = {
+  Home: "home",
+  Work: "work",
+  Other: "other",
+};
+
+export function mapAddress(raw: ApiAddress): Address {
+  return {
+    id: Number(raw.id),
+    label: LABEL_TO_UI[raw.label] || "Home",
+    address_line_1: String(raw.address_line_1 ?? ""),
+    address_line_2: raw.address_line_2 ? String(raw.address_line_2) : undefined,
+    city: String(raw.city ?? ""),
+    is_default: Boolean(raw.is_default),
+  };
+}
+
+export function mapUserToCustomer(raw: ApiUser): CustomerProfile {
+  const profile = raw.customer_profile;
+  const name =
+    profile?.full_name ||
+    raw.staff_profile?.full_name ||
+    raw.email?.split("@")[0] ||
+    "Customer";
+  const tier = (profile?.loyalty_tier || "Member") as CustomerProfile["tier"];
+  return {
+    id: Number(raw.id),
+    name,
+    email: String(raw.email ?? ""),
+    phone: String(raw.phone ?? ""),
+    tier,
+    loyalty_points: Number(profile?.loyalty_points ?? 0),
+    orders_count: Number(profile?.orders_count ?? 0),
+    lifetime_spend: Number(profile?.lifetime_spend ?? 0),
+    favorites_count: Number(profile?.favorites_count ?? 0),
+  };
+}
+
+function num(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function mapOrder(
+  raw: ApiOrder,
+  fallbackPayment?: PaymentMethod
+): CustomerOrder {
+  const address = raw.delivery_address
+    ? mapAddress(raw.delivery_address)
+    : {
+        id: 0,
+        label: "Home" as const,
+        address_line_1: "",
+        city: "",
+      };
+
+  const eta = raw.estimated_delivery
+    ? new Date(raw.estimated_delivery).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
+
+  return {
+    id: Number(raw.id),
+    order_number: String(raw.order_number),
+    restaurant_name: String(raw.restaurant_name || "The Foodie's Lounge"),
+    placed_at: String(raw.placed_at),
+    estimated_delivery: eta,
+    status: raw.status,
+    order_type: (raw.order_type as CustomerOrder["order_type"]) || "delivery",
+    items: (raw.items || []).map((item) => ({
+      menu_item_id: item.menu_item_id ?? item.menu_item,
+      item_name: item.item_name,
+      quantity: item.quantity,
+      unit_price: num(item.unit_price),
+      total_price: num(item.total_price),
+      modifiers: (item.modifiers || []).map((m) => m.modifier_name),
+    })),
+    subtotal: num(raw.subtotal),
+    delivery_fee: num(raw.delivery_fee),
+    tax_amount: num(raw.tax_amount),
+    tip_amount: num(raw.tip_amount),
+    total: num(raw.total),
+    delivery_address: address,
+    payment_method:
+      (raw.payment_method as PaymentMethod) || fallbackPayment || "cod",
+    loyalty_points_awarded: Number(raw.loyalty_points_awarded ?? 0),
+    rating: raw.rating
+      ? { score: Number(raw.rating.score), comment: raw.rating.comment }
+      : null,
+  };
+}
+
+// ── Public / menu / restaurant ──────────────────────────────────────
+
 export async function fetchMenuCatalog(): Promise<MenuCatalogResponse> {
-  const res = await fetch(`${API_BASE}/api/menu/categories/catalog/`, {
-    headers: { Accept: "application/json" },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Menu API error (${res.status})`);
-  }
-
-  return res.json();
+  return apiFetch<MenuCatalogResponse>("/api/menu/categories/catalog/");
 }
 
 /** Live open / paused status from Postgres via Django. */
 export async function fetchRestaurantStatus(): Promise<RestaurantStatus | null> {
-  const res = await fetch(
-    `${API_BASE}/api/restaurant/?_=${Date.now()}`,
-    {
-      headers: { Accept: "application/json", "Cache-Control": "no-cache" },
-      cache: "no-store",
-    }
-  );
+  const data = await apiFetch<unknown>(`/api/restaurant/?_=${Date.now()}`, {
+    headers: { "Cache-Control": "no-cache" },
+    cache: "no-store",
+  });
 
-  if (!res.ok) {
-    throw new Error(`Restaurant API error (${res.status})`);
-  }
-
-  const data = await res.json();
-  const list = Array.isArray(data)
-    ? data
-    : Array.isArray(data?.results)
-      ? data.results
-      : data
-        ? [data]
-        : [];
-
+  const list = unwrapList<Record<string, unknown>>(data);
   if (list.length === 0) return null;
-  const raw = list[0] as Record<string, unknown>;
+  const raw = list[0];
+  const tax = Number(raw.tax_rate ?? 0.16);
+  const digital = Number(raw.digital_tax_rate ?? 0.08);
   return {
     id: Number(raw.id),
     name: String(raw.name ?? ""),
     slug: String(raw.slug ?? ""),
     phone: raw.phone ? String(raw.phone) : undefined,
     address: raw.address ? String(raw.address) : undefined,
+    website: raw.website ? String(raw.website) : undefined,
+    facebook_url: raw.facebook_url ? String(raw.facebook_url) : undefined,
+    instagram_url: raw.instagram_url ? String(raw.instagram_url) : undefined,
+    maps_url: raw.maps_url ? String(raw.maps_url) : undefined,
     is_accepting_orders: Boolean(raw.is_accepting_orders),
     delivery_fee: Number(raw.delivery_fee ?? 0),
     min_order_amount: Number(raw.min_order_amount ?? 0),
     estimated_delivery_minutes: Number(raw.estimated_delivery_minutes ?? 25),
+    tax_rate: tax > 0 && tax < 1 ? tax : tax / 100,
+    digital_tax_rate: digital > 0 && digital < 1 ? digital : digital / 100,
   };
 }
+
+// ── Auth ────────────────────────────────────────────────────────────
+
+export async function login(
+  email: string,
+  password: string
+): Promise<{ access: string; refresh: string }> {
+  const data = await apiFetch<{ access: string; refresh: string }>(
+    "/api/auth/jwt/create/",
+    {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }
+  );
+  await saveTokens(data.access, data.refresh);
+  return data;
+}
+
+export async function register(input: {
+  email: string;
+  password: string;
+  full_name: string;
+  phone?: string;
+}): Promise<void> {
+  const body: Record<string, string> = {
+    email: input.email.trim(),
+    password: input.password,
+    re_password: input.password,
+    full_name: input.full_name.trim(),
+    role: "customer",
+  };
+  const phone = input.phone?.trim();
+  if (phone) body.phone = phone;
+
+  await apiFetch("/api/auth/users/", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function fetchMe(): Promise<CustomerProfile> {
+  const raw = await apiFetch<ApiUser>("/api/auth/users/me/", {}, true);
+  return mapUserToCustomer(raw);
+}
+
+export async function logout(): Promise<void> {
+  await clearTokens();
+}
+
+// ── Addresses ───────────────────────────────────────────────────────
+
+export async function fetchAddresses(): Promise<Address[]> {
+  const data = await apiFetch<unknown>("/api/accounts/addresses/", {}, true);
+  return unwrapList<ApiAddress>(data).map(mapAddress);
+}
+
+export async function createAddress(input: {
+  label: Address["label"];
+  address_line_1: string;
+  address_line_2?: string;
+  city: string;
+  is_default?: boolean;
+}): Promise<Address> {
+  const raw = await apiFetch<ApiAddress>(
+    "/api/accounts/addresses/",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        label: LABEL_TO_API[input.label],
+        address_line_1: input.address_line_1.trim(),
+        address_line_2: input.address_line_2?.trim() || "",
+        city: input.city.trim() || "Faisalabad",
+        is_default: input.is_default ?? true,
+      }),
+    },
+    true
+  );
+  return mapAddress(raw);
+}
+
+export async function setDefaultAddress(id: number): Promise<Address> {
+  const raw = await apiFetch<ApiAddress>(
+    `/api/accounts/addresses/${id}/set_default/`,
+    { method: "POST", body: JSON.stringify({}) },
+    true
+  );
+  return mapAddress(raw);
+}
+
+// ── Orders & payments ───────────────────────────────────────────────
+
+export async function createOrder(input: {
+  restaurantId: number;
+  deliveryAddressId: number | null;
+  orderType: "delivery" | "pickup";
+  specialInstructions?: string;
+  tipAmount?: number;
+  items: CartItem[];
+  paymentMethod: PaymentMethod;
+}): Promise<CustomerOrder> {
+  const payload = {
+    restaurant_id: input.restaurantId,
+    delivery_address_id: input.deliveryAddressId,
+    order_type: input.orderType,
+    special_instructions: input.specialInstructions || "",
+    tip_amount: input.orderType === "delivery" ? input.tipAmount || 0 : 0,
+    items: input.items.map((item) => ({
+      menu_item_id: item.menu_item.id,
+      quantity: item.quantity,
+      notes: item.notes || "",
+      modifiers: item.selected_modifiers.map((m) => ({
+        modifier_id: m.id,
+      })),
+    })),
+  };
+
+  const order = await apiFetch<ApiOrder>(
+    "/api/orders/",
+    { method: "POST", body: JSON.stringify(payload) },
+    true
+  );
+
+  try {
+    await apiFetch(
+      "/api/payments/initiate/",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          order_id: order.id,
+          method: input.paymentMethod,
+        }),
+      },
+      true
+    );
+  } catch {
+    // Order still placed; payment can be retried / COD fallback at kitchen
+  }
+
+  // Prefer full detail (includes nested items after create)
+  try {
+    const detail = await apiFetch<ApiOrder>(`/api/orders/${order.id}/`, {}, true);
+    return mapOrder(detail, input.paymentMethod);
+  } catch {
+    return mapOrder(order, input.paymentMethod);
+  }
+}
+
+export async function fetchOrders(): Promise<CustomerOrder[]> {
+  const data = await apiFetch<unknown>("/api/orders/", {}, true);
+  return unwrapList<ApiOrder>(data).map((o) => mapOrder(o));
+}
+
+export async function fetchOrderDetail(id: number): Promise<CustomerOrder> {
+  const raw = await apiFetch<ApiOrder>(`/api/orders/${id}/`, {}, true);
+  return mapOrder(raw);
+}
+
+export async function fetchActiveOrders(): Promise<CustomerOrder[]> {
+  const data = await apiFetch<unknown>("/api/orders/active/", {}, true);
+  const list = unwrapList<ApiOrder>(data);
+  // Active list may be slim — hydrate detail when items missing
+  const hydrated = await Promise.all(
+    list.map(async (o) => {
+      if (o.items && o.items.length > 0) return mapOrder(o);
+      try {
+        return await fetchOrderDetail(o.id);
+      } catch {
+        return mapOrder(o);
+      }
+    })
+  );
+  return hydrated;
+}
+
+export async function rateOrder(
+  orderId: number,
+  score: number,
+  comment = ""
+): Promise<{ score: number; comment: string }> {
+  return apiFetch(
+    `/api/orders/${orderId}/rate/`,
+    {
+      method: "POST",
+      body: JSON.stringify({ score, comment }),
+    },
+    true
+  );
+}
+
+// ── Favorites & loyalty ─────────────────────────────────────────────
+
+export async function fetchFavoriteIds(): Promise<number[]> {
+  const data = await apiFetch<{ ids: number[] }>(
+    "/api/accounts/favorites/ids/",
+    {},
+    true
+  );
+  return Array.isArray(data?.ids) ? data.ids.map(Number) : [];
+}
+
+export async function toggleFavorite(
+  menuItemId: number
+): Promise<{ favorited: boolean; menu_item_id: number }> {
+  return apiFetch(
+    "/api/accounts/favorites/toggle/",
+    {
+      method: "POST",
+      body: JSON.stringify({ menu_item_id: menuItemId }),
+    },
+    true
+  );
+}
+
+export async function fetchLoyalty(): Promise<LoyaltySummary> {
+  const raw = await apiFetch<LoyaltySummary>(
+    "/api/accounts/profile/loyalty/",
+    {},
+    true
+  );
+  return {
+    loyalty_points: Number(raw.loyalty_points ?? 0),
+    loyalty_tier: (raw.loyalty_tier || "Member") as LoyaltySummary["loyalty_tier"],
+    orders_count: Number(raw.orders_count ?? 0),
+    lifetime_spend: Number(raw.lifetime_spend ?? 0),
+    favorites_count: Number(raw.favorites_count ?? 0),
+    points_per_rupees: Number(raw.points_per_rupees ?? 100),
+  };
+}
+
+export { API_BASE };

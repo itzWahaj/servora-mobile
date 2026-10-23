@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   Image,
   StyleSheet,
   TextInput,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -21,14 +22,22 @@ import {
   ChevronRight,
   ShieldCheck,
   ShoppingBag,
+  Bike,
+  Store,
   Sparkles,
+  MessageSquare,
 } from "lucide-react-native";
 import { useCartStore } from "@/stores/useCartStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useOrderStore } from "@/stores/useOrderStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
+import { useMenuStore } from "@/stores/useMenuStore";
+import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
+import { resolveMenuImageUrl } from "@/lib/menuImages";
 import { PaymentMethod } from "@/types";
+
+const TIP_PRESETS = [0, 50, 100, 150];
 
 export default function CartScreen() {
   const router = useRouter();
@@ -37,62 +46,109 @@ export default function CartScreen() {
     removeItem,
     updateQuantity,
     clearCart,
+    addItem,
     getSubtotal,
     getDeliveryFee,
     getTax,
+    getTaxRate,
     getTotal,
+    getTip,
+    getPayableTotal,
+    getMinOrderAmount,
+    meetsMinOrder,
   } = useCartStore();
 
+  const customer = useAuthStore((s) => s.customer);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const placeOrder = useOrderStore((s) => s.placeOrder);
+  const isPlacing = useOrderStore((s) => s.isPlacing);
   const isAcceptingOrders = useRestaurantStore((s) => s.isAcceptingOrders);
+  const restaurant = useRestaurantStore((s) => s.restaurant);
   const fetchStoreStatus = useRestaurantStore((s) => s.fetchStatus);
+  const categories = useMenuStore((s) => s.categories);
+  const menuItems = useMenuStore((s) => s.menuItems);
 
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("jazzcash");
+  const orderType = usePrefsStore((s) => s.orderType);
+  const setOrderType = usePrefsStore((s) => s.setOrderType);
+  const riderTip = usePrefsStore((s) => s.riderTip);
+  const setRiderTip = usePrefsStore((s) => s.setRiderTip);
+  const kitchenNotes = usePrefsStore((s) => s.kitchenNotes);
+  const setKitchenNotes = usePrefsStore((s) => s.setKitchenNotes);
+
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cod");
   const [voucherCode, setVoucherCode] = useState("");
-  const [isDiscountApplied, setIsDiscountApplied] = useState(false);
-  const [isOrdering, setIsOrdering] = useState(false);
+
+  useEffect(() => {
+    void fetchStoreStatus();
+  }, [fetchStoreStatus]);
 
   const subtotal = getSubtotal();
   const deliveryFee = getDeliveryFee();
   const tax = getTax();
-  const discount = isDiscountApplied ? Math.round(subtotal * 0.2) : 0;
-  const grandTotal = Math.max(0, subtotal + deliveryFee + tax - discount);
+  const taxPct = Math.round(getTaxRate() * 100);
+  const tip = getTip();
+  const foodTotal = getTotal();
+  const grandTotal = getPayableTotal();
+  const minOrder = getMinOrderAmount();
+  const belowMin = !meetsMinOrder();
+  const etaMins = restaurant?.estimated_delivery_minutes ?? 30;
+
+  const upsells = useMemo(() => {
+    const inCart = new Set(items.map((i) => i.menu_item.id));
+    return menuItems
+      .filter(
+        (m) =>
+          !inCart.has(m.id) &&
+          (m.is_featured ||
+            (m.tags || []).some((t) =>
+              /side|drink|fries|add.?on|shake|soft/i.test(t)
+            ) ||
+            /fries|drink|shake|sauce|dip/i.test(m.name))
+      )
+      .slice(0, 6);
+  }, [items, menuItems]);
 
   const handleApplyVoucher = () => {
     if (!voucherCode.trim()) return;
     alert("No active voucher matches that code.");
-    setIsDiscountApplied(false);
   };
 
   const handlePlaceOrder = async () => {
     if (items.length === 0) return;
     await fetchStoreStatus({ force: true });
-    const open = useRestaurantStore.getState().isAcceptingOrders;
-    if (open !== true) {
+    if (useRestaurantStore.getState().isAcceptingOrders !== true) {
       alert("Orders are paused — the store is closed right now.");
       return;
     }
-    if (!selectedAddress) {
-      alert("Add a delivery address in Profile before placing an order.");
+    if (!customer) {
+      alert("Sign in from Profile to place an order.");
+      router.push("/profile");
       return;
     }
-    setIsOrdering(true);
+    if (orderType === "delivery" && !selectedAddress) {
+      alert("Add a delivery address in Profile before placing an order.");
+      router.push("/profile");
+      return;
+    }
+    if (belowMin) {
+      alert(`Minimum order is Rs. ${minOrder}. Add a few more items.`);
+      return;
+    }
 
-    setTimeout(() => {
-      placeOrder(
+    try {
+      await placeOrder({
         items,
-        subtotal,
-        deliveryFee,
-        tax,
-        grandTotal,
-        selectedAddress,
-        paymentMethod
-      );
+        address: selectedAddress,
+        paymentMethod,
+        orderType,
+        specialInstructions: kitchenNotes.trim(),
+        tipAmount: tip,
+      });
       clearCart();
-      setIsOrdering(false);
       router.push("/orders");
-    }, 600);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Could not place order");
+    }
   };
 
   if (items.length === 0) {
@@ -118,10 +174,10 @@ export default function CartScreen() {
   }
 
   const storeClosed = isAcceptingOrders === false;
+  const placeDisabled = isPlacing || storeClosed || belowMin;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      {/* Top Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Review & Checkout</Text>
         <Pressable onPress={clearCart}>
@@ -136,67 +192,128 @@ export default function CartScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Delivery Address Card */}
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <View style={styles.cardHeaderLeft}>
-              <MapPin size={16} color="#3A2018" />
-              <Text style={styles.cardTitle}>Delivery Address</Text>
-            </View>
-            <Text style={styles.editLink}>Change</Text>
-          </View>
-
-          {selectedAddress ? (
-            <>
-              <Text style={styles.addressLabel}>{selectedAddress.label}</Text>
-              <Text style={styles.addressDetail}>
-                {selectedAddress.address_line_1}, {selectedAddress.city}
-              </Text>
-            </>
-          ) : (
-            <Text style={styles.addressDetail}>
-              No delivery address yet — add one in Profile.
+        {/* Delivery vs Pickup */}
+        <View style={styles.fulfillmentRow}>
+          <Pressable
+            style={[
+              styles.fulfillmentBtn,
+              orderType === "delivery" && styles.fulfillmentActive,
+            ]}
+            onPress={() => setOrderType("delivery")}
+          >
+            <Bike
+              size={16}
+              color={orderType === "delivery" ? "#FFFFFF" : "#3A2018"}
+            />
+            <Text
+              style={[
+                styles.fulfillmentText,
+                orderType === "delivery" && styles.fulfillmentTextActive,
+              ]}
+            >
+              Delivery
             </Text>
-          )}
-          <Text style={styles.deliveryEstimate}>
-            Estimated arrival: 25 - 35 minutes
-          </Text>
+          </Pressable>
+          <Pressable
+            style={[
+              styles.fulfillmentBtn,
+              orderType === "pickup" && styles.fulfillmentActive,
+            ]}
+            onPress={() => setOrderType("pickup")}
+          >
+            <Store
+              size={16}
+              color={orderType === "pickup" ? "#FFFFFF" : "#3A2018"}
+            />
+            <Text
+              style={[
+                styles.fulfillmentText,
+                orderType === "pickup" && styles.fulfillmentTextActive,
+              ]}
+            >
+              Pickup
+            </Text>
+          </Pressable>
         </View>
 
-        {/* Cart Items List */}
+        {orderType === "delivery" ? (
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <View style={styles.cardHeaderLeft}>
+                <MapPin size={16} color="#3A2018" />
+                <Text style={styles.cardTitle}>Delivery Address</Text>
+              </View>
+              <Pressable onPress={() => router.push("/profile")}>
+                <Text style={styles.editLink}>
+                  {selectedAddress ? "Change" : "Add"}
+                </Text>
+              </Pressable>
+            </View>
+            {selectedAddress ? (
+              <>
+                <Text style={styles.addressLabel}>{selectedAddress.label}</Text>
+                <Text style={styles.addressDetail}>
+                  {selectedAddress.address_line_1}, {selectedAddress.city}
+                </Text>
+              </>
+            ) : (
+              <Text style={styles.addressDetail}>
+                {customer
+                  ? "No delivery address yet — add one in Profile."
+                  : "Sign in and add a delivery address in Profile."}
+              </Text>
+            )}
+            <Text style={styles.deliveryEstimate}>
+              Estimated arrival: ~{etaMins} minutes
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.card}>
+            <View style={styles.cardHeaderLeft}>
+              <Store size={16} color="#3A2018" />
+              <Text style={styles.cardTitle}>Pickup at lounge</Text>
+            </View>
+            <Text style={styles.addressDetail}>
+              {restaurant?.address || "Main D Ground Near Baba Tikka, Faisalabad"}
+            </Text>
+            <Text style={styles.deliveryEstimate}>
+              Ready in ~{Math.max(15, Math.round(etaMins * 0.6))} minutes
+            </Text>
+          </View>
+        )}
+
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Your Order ({items.length} items)</Text>
-
           <View style={styles.itemsList}>
             {items.map((item) => (
               <View key={item.cart_id} style={styles.cartItemRow}>
                 <Image
-                  source={{ uri: item.menu_item.image_url }}
+                  source={{
+                    uri: resolveMenuImageUrl(item.menu_item, categories),
+                  }}
                   style={styles.cartItemImg}
                 />
                 <View style={styles.cartItemInfo}>
                   <Text style={styles.cartItemName}>{item.menu_item.name}</Text>
-
-                  {item.selected_modifiers && item.selected_modifiers.length > 0 && (
+                  {item.selected_modifiers.length > 0 && (
                     <Text style={styles.cartItemModifiers}>
-                      + {item.selected_modifiers.map((m) => m.modifier_name).join(", ")}
+                      +{" "}
+                      {item.selected_modifiers
+                        .map((m) => m.modifier_name)
+                        .join(", ")}
                     </Text>
                   )}
-
-                  {item.notes && (
+                  {item.notes ? (
                     <Text style={styles.cartItemNotes}>&quot;{item.notes}&quot;</Text>
-                  )}
-
-                  <Text style={styles.cartItemPrice}>
-                    Rs. {item.item_total}
-                  </Text>
+                  ) : null}
+                  <Text style={styles.cartItemPrice}>Rs. {item.item_total}</Text>
                 </View>
-
-                {/* Quantity adjuster */}
                 <View style={styles.qtyControl}>
                   <Pressable
                     style={styles.qtyBtn}
-                    onPress={() => updateQuantity(item.cart_id, item.quantity - 1)}
+                    onPress={() =>
+                      updateQuantity(item.cart_id, item.quantity - 1)
+                    }
                   >
                     {item.quantity === 1 ? (
                       <Trash2 size={13} color="#D9362B" />
@@ -207,7 +324,9 @@ export default function CartScreen() {
                   <Text style={styles.qtyNumber}>{item.quantity}</Text>
                   <Pressable
                     style={styles.qtyBtn}
-                    onPress={() => updateQuantity(item.cart_id, item.quantity + 1)}
+                    onPress={() =>
+                      updateQuantity(item.cart_id, item.quantity + 1)
+                    }
                   >
                     <Plus size={13} color="#3A2018" />
                   </Pressable>
@@ -217,7 +336,76 @@ export default function CartScreen() {
           </View>
         </View>
 
-        {/* Voucher Promo Box */}
+        {upsells.length > 0 && (
+          <View style={styles.card}>
+            <View style={styles.cardHeaderLeft}>
+              <Sparkles size={14} color="#D9A51C" />
+              <Text style={styles.cardTitle}>Complete your meal</Text>
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.upsellRow}
+            >
+              {upsells.map((item) => (
+                <Pressable
+                  key={item.id}
+                  style={styles.upsellCard}
+                  onPress={() => addItem(item, [], 1)}
+                >
+                  <Image
+                    source={{ uri: resolveMenuImageUrl(item, categories) }}
+                    style={styles.upsellImg}
+                  />
+                  <Text style={styles.upsellName} numberOfLines={2}>
+                    {item.name}
+                  </Text>
+                  <Text style={styles.upsellPrice}>+ Rs. {item.price}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={styles.card}>
+          <View style={styles.cardHeaderLeft}>
+            <MessageSquare size={14} color="#3A2018" />
+            <Text style={styles.cardTitle}>Kitchen notes</Text>
+          </View>
+          <TextInput
+            placeholder="e.g. Extra spicy, no onions, ring doorbell…"
+            placeholderTextColor="#806D63"
+            value={kitchenNotes}
+            onChangeText={setKitchenNotes}
+            style={styles.notesInput}
+            multiline
+          />
+        </View>
+
+        {orderType === "delivery" && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Rider tip (cash)</Text>
+            <View style={styles.tipRow}>
+              {TIP_PRESETS.map((n) => (
+                <Pressable
+                  key={n}
+                  style={[styles.tipChip, riderTip === n && styles.tipChipActive]}
+                  onPress={() => setRiderTip(n)}
+                >
+                  <Text
+                    style={[
+                      styles.tipChipText,
+                      riderTip === n && styles.tipChipTextActive,
+                    ]}
+                  >
+                    {n === 0 ? "None" : `Rs. ${n}`}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        )}
+
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Voucher / Promo Code</Text>
           <View style={styles.voucherRow}>
@@ -229,75 +417,38 @@ export default function CartScreen() {
               autoCapitalize="characters"
               style={styles.voucherInput}
             />
-            <Pressable
-              style={styles.applyBtn}
-              onPress={handleApplyVoucher}
-            >
+            <Pressable style={styles.applyBtn} onPress={handleApplyVoucher}>
               <Text style={styles.applyBtnText}>Apply</Text>
             </Pressable>
           </View>
-          {isDiscountApplied && (
-            <View style={styles.discountAlert}>
-              <Sparkles size={12} color="#4D8A35" />
-              <Text style={styles.discountAlertText}>
-                Promo applied.
-              </Text>
-            </View>
-          )}
         </View>
 
-        {/* Payment Methods */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Payment Method</Text>
-
           <View style={styles.paymentOptions}>
-            <Pressable
-              style={[
-                styles.payOption,
-                paymentMethod === "jazzcash" && styles.payOptionActive,
-              ]}
-              onPress={() => setPaymentMethod("jazzcash")}
-            >
-              <Smartphone size={16} color="#3A2018" />
-              <Text style={styles.payOptionText}>JazzCash Mobile</Text>
-            </Pressable>
-
-            <Pressable
-              style={[
-                styles.payOption,
-                paymentMethod === "easypaisa" && styles.payOptionActive,
-              ]}
-              onPress={() => setPaymentMethod("easypaisa")}
-            >
-              <Smartphone size={16} color="#4D8A35" />
-              <Text style={styles.payOptionText}>EasyPaisa Wallet</Text>
-            </Pressable>
-
-            <Pressable
-              style={[
-                styles.payOption,
-                paymentMethod === "cod" && styles.payOptionActive,
-              ]}
-              onPress={() => setPaymentMethod("cod")}
-            >
-              <Banknote size={16} color="#3A2018" />
-              <Text style={styles.payOptionText}>Cash on Delivery</Text>
-            </Pressable>
-
-            <Pressable
-              style={[
-                styles.payOption,
-                paymentMethod === "stripe" && styles.payOptionActive,
-              ]}
-              onPress={() => setPaymentMethod("stripe")}
-            >
-              <CreditCard size={16} color="#3A2018" />
-              <Text style={styles.payOptionText}>Debit / Credit Card</Text>
-            </Pressable>
+            {(
+              [
+                ["cod", "Cash on Delivery", Banknote],
+                ["jazzcash", "JazzCash Mobile", Smartphone],
+                ["easypaisa", "EasyPaisa Wallet", Smartphone],
+                ["stripe", "Debit / Credit Card", CreditCard],
+              ] as const
+            ).map(([method, label, Icon]) => (
+              <Pressable
+                key={method}
+                style={[
+                  styles.payOption,
+                  paymentMethod === method && styles.payOptionActive,
+                ]}
+                onPress={() => setPaymentMethod(method)}
+              >
+                <Icon size={16} color="#3A2018" />
+                <Text style={styles.payOptionText}>{label}</Text>
+              </Pressable>
+            ))}
           </View>
         </View>
 
-        {/* Price Breakdown Summary */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Bill Breakdown</Text>
           <View style={styles.billRow}>
@@ -305,59 +456,77 @@ export default function CartScreen() {
             <Text style={styles.billValue}>Rs. {subtotal}</Text>
           </View>
           <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Standard Delivery</Text>
-            <Text style={styles.billValue}>Rs. {deliveryFee}</Text>
+            <Text style={styles.billLabel}>
+              {orderType === "pickup" ? "Pickup" : "Delivery fee"}
+            </Text>
+            <Text style={styles.billValue}>
+              {deliveryFee === 0 ? "Free" : `Rs. ${deliveryFee}`}
+            </Text>
           </View>
           <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Sindh Sales Tax (13%)</Text>
+            <Text style={styles.billLabel}>Sales tax ({taxPct}%)</Text>
             <Text style={styles.billValue}>Rs. {tax}</Text>
           </View>
-
-          {discount > 0 && (
+          {tip > 0 && (
             <View style={styles.billRow}>
-              <Text style={styles.discountLabel}>Special Voucher (20%)</Text>
-              <Text style={styles.discountValue}>-Rs. {discount}</Text>
+              <Text style={styles.billLabel}>Rider tip</Text>
+              <Text style={styles.billValue}>Rs. {tip}</Text>
             </View>
           )}
-
+          {belowMin ? (
+            <Text style={styles.minOrderHint}>
+              Minimum order Rs. {minOrder} (Rs. {minOrder - subtotal} more needed)
+            </Text>
+          ) : null}
           <View style={styles.totalRow}>
             <Text style={styles.totalLabel}>Total Payable</Text>
             <Text style={styles.totalValue}>Rs. {grandTotal}</Text>
           </View>
+          {tip > 0 && (
+            <Text style={styles.tipNote}>
+              Tip Rs. {tip} is stored on the order · food Rs. {foodTotal}
+            </Text>
+          )}
         </View>
 
         <View style={styles.securityRow}>
           <ShieldCheck size={14} color="#4D8A35" />
           <Text style={styles.securityText}>
-            Guaranteed safe checkout & live rider tracking
+            Cart saved on this device · kitchen gets live updates
           </Text>
         </View>
       </ScrollView>
 
-      {/* Place Order CTA Bottom Bar */}
       <View style={styles.bottomBar}>
         <View>
           <Text style={styles.bottomTotalLabel}>Total Amount</Text>
           <Text style={styles.bottomTotalValue}>Rs. {grandTotal}</Text>
         </View>
-
         <Pressable
           style={[
             styles.placeOrderBtn,
-            storeClosed && styles.placeOrderBtnDisabled,
+            placeDisabled && styles.placeOrderBtnDisabled,
           ]}
           onPress={handlePlaceOrder}
-          disabled={isOrdering || storeClosed}
+          disabled={placeDisabled}
         >
-          <Text style={styles.placeOrderBtnText}>
-            {storeClosed
-              ? "Store Closed"
-              : isOrdering
-                ? "Placing Order..."
-                : "Place Order Now"}
-          </Text>
-          {!storeClosed && (
-            <ChevronRight size={18} color="#FFFFFF" strokeWidth={3} />
+          {isPlacing ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <>
+              <Text style={styles.placeOrderBtnText}>
+                {storeClosed
+                  ? "Store Closed"
+                  : belowMin
+                    ? `Min Rs. ${minOrder}`
+                    : orderType === "pickup"
+                      ? "Place Pickup Order"
+                      : "Place Order Now"}
+              </Text>
+              {!storeClosed && !belowMin ? (
+                <ChevronRight size={18} color="#FFFFFF" strokeWidth={3} />
+              ) : null}
+            </>
           )}
         </Pressable>
       </View>
@@ -366,10 +535,7 @@ export default function CartScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#FFFCF7",
-  },
+  safeArea: { flex: 1, backgroundColor: "#FFFCF7" },
   header: {
     paddingHorizontal: 16,
     paddingVertical: 12,
@@ -379,34 +545,35 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#E9DED5",
   },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: "900",
-    color: "#3A2018",
-  },
-  clearText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#D9362B",
-  },
-  scroll: {
+  headerTitle: { fontSize: 18, fontWeight: "900", color: "#3A2018" },
+  clearText: { fontSize: 12, fontWeight: "700", color: "#D9362B" },
+  scroll: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 120, gap: 14 },
+  fulfillmentRow: { flexDirection: "row", gap: 10 },
+  fulfillmentBtn: {
     flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    borderRadius: 16,
+    paddingVertical: 12,
   },
-  scrollContent: {
-    padding: 16,
-    paddingBottom: 120,
-    gap: 14,
+  fulfillmentActive: {
+    backgroundColor: "#3A2018",
+    borderColor: "#3A2018",
   },
+  fulfillmentText: { fontSize: 13, fontWeight: "800", color: "#3A2018" },
+  fulfillmentTextActive: { color: "#FFFFFF" },
   card: {
     backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",
     borderWidth: 1,
     borderRadius: 22,
     padding: 14,
-    shadowColor: "#3A2018",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
   },
   cardHeader: {
     flexDirection: "row",
@@ -418,38 +585,24 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    marginBottom: 8,
   },
   cardTitle: {
     fontSize: 13,
     fontWeight: "800",
     color: "#2B1A15",
-    marginBottom: 8,
+    marginBottom: 0,
   },
-  editLink: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#D9A51C",
-  },
-  addressLabel: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#2B1A15",
-  },
-  addressDetail: {
-    fontSize: 11,
-    color: "#806D63",
-    marginTop: 2,
-  },
+  editLink: { fontSize: 11, fontWeight: "700", color: "#D9A51C" },
+  addressLabel: { fontSize: 13, fontWeight: "700", color: "#2B1A15" },
+  addressDetail: { fontSize: 11, color: "#806D63", marginTop: 2 },
   deliveryEstimate: {
     fontSize: 11,
     color: "#D9A51C",
     fontWeight: "700",
     marginTop: 6,
   },
-  itemsList: {
-    gap: 12,
-    marginTop: 6,
-  },
+  itemsList: { gap: 12, marginTop: 6 },
   cartItemRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -458,24 +611,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#E9DED5",
   },
-  cartItemImg: {
-    width: 56,
-    height: 56,
-    borderRadius: 14,
-  },
-  cartItemInfo: {
-    flex: 1,
-  },
-  cartItemName: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#2B1A15",
-  },
-  cartItemModifiers: {
-    fontSize: 10,
-    color: "#806D63",
-    marginTop: 2,
-  },
+  cartItemImg: { width: 56, height: 56, borderRadius: 14 },
+  cartItemInfo: { flex: 1 },
+  cartItemName: { fontSize: 13, fontWeight: "800", color: "#2B1A15" },
+  cartItemModifiers: { fontSize: 10, color: "#806D63", marginTop: 2 },
   cartItemNotes: {
     fontSize: 10,
     color: "#D9A51C",
@@ -503,16 +642,39 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  qtyNumber: {
-    fontSize: 12,
-    fontWeight: "800",
+  qtyNumber: { fontSize: 12, fontWeight: "800", color: "#2B1A15" },
+  upsellRow: { gap: 10, paddingTop: 4 },
+  upsellCard: {
+    width: 110,
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    padding: 8,
+    gap: 4,
+  },
+  upsellImg: { width: "100%", height: 70, borderRadius: 10 },
+  upsellName: { fontSize: 11, fontWeight: "700", color: "#2B1A15" },
+  upsellPrice: { fontSize: 11, fontWeight: "800", color: "#3A2018" },
+  notesInput: {
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     color: "#2B1A15",
+    fontSize: 12,
+    minHeight: 64,
+    textAlignVertical: "top",
   },
-  voucherRow: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 4,
+  tipRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  tipChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "#F5EDE4",
   },
+  tipChipActive: { backgroundColor: "#3A2018" },
+  tipChipText: { fontSize: 12, fontWeight: "700", color: "#806D63" },
+  tipChipTextActive: { color: "#FFFFFF" },
+  voucherRow: { flexDirection: "row", gap: 8, marginTop: 4 },
   voucherInput: {
     flex: 1,
     backgroundColor: "#F5EDE4",
@@ -528,26 +690,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     borderRadius: 14,
   },
-  applyBtnText: {
-    color: "#FFFFFF",
-    fontWeight: "900",
-    fontSize: 12,
-  },
-  discountAlert: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginTop: 8,
-  },
-  discountAlertText: {
-    color: "#4D8A35",
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  paymentOptions: {
-    gap: 8,
-    marginTop: 4,
-  },
+  applyBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 12 },
+  paymentOptions: { gap: 8, marginTop: 4 },
   payOption: {
     flexDirection: "row",
     alignItems: "center",
@@ -562,34 +706,20 @@ const styles = StyleSheet.create({
     borderColor: "#D9A51C",
     backgroundColor: "rgba(217, 165, 28, 0.1)",
   },
-  payOptionText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#2B1A15",
-  },
+  payOptionText: { fontSize: 12, fontWeight: "700", color: "#2B1A15" },
   billRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     marginBottom: 6,
   },
-  billLabel: {
+  billLabel: { fontSize: 11, color: "#806D63" },
+  billValue: { fontSize: 11, fontWeight: "700", color: "#2B1A15" },
+  minOrderHint: {
     fontSize: 11,
-    color: "#806D63",
-  },
-  billValue: {
-    fontSize: 11,
+    color: "#D9362B",
     fontWeight: "700",
-    color: "#2B1A15",
-  },
-  discountLabel: {
-    fontSize: 11,
-    color: "#4D8A35",
-    fontWeight: "700",
-  },
-  discountValue: {
-    fontSize: 11,
-    color: "#4D8A35",
-    fontWeight: "800",
+    marginTop: 4,
+    marginBottom: 4,
   },
   totalRow: {
     flexDirection: "row",
@@ -599,16 +729,9 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     marginTop: 4,
   },
-  totalLabel: {
-    fontSize: 14,
-    fontWeight: "900",
-    color: "#2B1A15",
-  },
-  totalValue: {
-    fontSize: 15,
-    fontWeight: "900",
-    color: "#3A2018",
-  },
+  totalLabel: { fontSize: 14, fontWeight: "900", color: "#2B1A15" },
+  totalValue: { fontSize: 15, fontWeight: "900", color: "#3A2018" },
+  tipNote: { fontSize: 10, color: "#806D63", marginTop: 6 },
   securityRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -616,10 +739,7 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 6,
   },
-  securityText: {
-    fontSize: 11,
-    color: "#806D63",
-  },
+  securityText: { fontSize: 11, color: "#806D63" },
   bottomBar: {
     position: "absolute",
     bottom: 0,
@@ -635,16 +755,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  bottomTotalLabel: {
-    fontSize: 10,
-    color: "#806D63",
-    fontWeight: "600",
-  },
-  bottomTotalValue: {
-    fontSize: 17,
-    fontWeight: "900",
-    color: "#3A2018",
-  },
+  bottomTotalLabel: { fontSize: 10, color: "#806D63", fontWeight: "600" },
+  bottomTotalValue: { fontSize: 17, fontWeight: "900", color: "#3A2018" },
   placeOrderBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -653,20 +765,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderRadius: 16,
-    shadowColor: "#3A2018",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
+    minWidth: 140,
+    justifyContent: "center",
   },
-  placeOrderBtnDisabled: {
-    backgroundColor: "#806D63",
-    shadowOpacity: 0,
-  },
-  placeOrderBtnText: {
-    color: "#FFFFFF",
-    fontWeight: "900",
-    fontSize: 13,
-  },
+  placeOrderBtnDisabled: { backgroundColor: "#806D63" },
+  placeOrderBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 13 },
   emptyContainer: {
     flex: 1,
     backgroundColor: "#FFFCF7",
@@ -674,10 +777,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     padding: 24,
   },
-  emptyCard: {
-    alignItems: "center",
-    maxWidth: 320,
-  },
+  emptyCard: { alignItems: "center", maxWidth: 320 },
   emptyIconBg: {
     width: 80,
     height: 80,
@@ -706,9 +806,5 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 16,
   },
-  exploreBtnText: {
-    color: "#FFFFFF",
-    fontWeight: "900",
-    fontSize: 13,
-  },
+  exploreBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 13 },
 });

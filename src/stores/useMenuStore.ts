@@ -60,7 +60,7 @@ export const useMenuStore = create<MenuState>((set, get) => ({
         e instanceof Error ? e.message : "Could not load menu";
       set({
         isLoading: false,
-        error: `${message}. Make sure Django is running on :8000.`,
+        error: `${message}. Check EXPO_PUBLIC_MENU_API_URL / backend.`,
       });
     }
   },

@@ -22,13 +22,19 @@ import {
   Star,
   ChevronRight,
   Globe,
+  RotateCcw,
 } from "lucide-react-native";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { useCartStore } from "@/stores/useCartStore";
 import { useAuthStore } from "@/stores/useAuthStore";
+import { useRestaurantStore } from "@/stores/useRestaurantStore";
+import { useFavoritesStore } from "@/stores/useFavoritesStore";
+import { useOrderStore } from "@/stores/useOrderStore";
 import { BRAND } from "@/constants/brand";
 import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
+import { FavoriteButton } from "@/components/FavoriteButton";
+import { QuickCallFab } from "@/components/QuickCallFab";
 import { MenuItem } from "@/types";
 
 const logo = require("../../assets/images/logo.jpg");
@@ -40,6 +46,11 @@ export default function HomeScreen() {
   const addItem = useCartStore((s) => s.addItem);
   const itemCount = useCartStore((s) => s.getItemCount());
   const cartTotal = useCartStore((s) => s.getTotal());
+  // Subscribe so cart totals recompute when delivery_fee / tax_rate arrive
+  useRestaurantStore((s) => s.restaurant);
+  const favoriteIds = useFavoritesStore((s) => s.ids);
+  const pastOrders = useOrderStore((s) => s.pastOrders);
+  const reorderToCart = useOrderStore((s) => s.reorderToCart);
 
   const categories = useMenuStore((s) => s.categories);
   const menuItems = useMenuStore((s) => s.menuItems);
@@ -47,11 +58,31 @@ export default function HomeScreen() {
   const error = useMenuStore((s) => s.error);
   const fetchMenu = useMenuStore((s) => s.fetchMenu);
 
+  const customer = useAuthStore((s) => s.customer);
+  const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
+
   useEffect(() => {
     void fetchMenu();
   }, [fetchMenu]);
 
-  const featuredItems = (menuItems ?? []).filter((i) => i.is_featured);
+  useEffect(() => {
+    if (customer) void fetchMyOrders();
+  }, [customer, fetchMyOrders]);
+
+  const q = search.trim().toLowerCase();
+  const matchesSearch = (item: MenuItem) =>
+    !q ||
+    item.name.toLowerCase().includes(q) ||
+    (item.description || "").toLowerCase().includes(q);
+
+  const featuredItems = (menuItems ?? []).filter(
+    (i) => i.is_featured && matchesSearch(i)
+  );
+  const favoriteItems = (menuItems ?? [])
+    .filter((i) => favoriteIds.includes(i.id) && matchesSearch(i))
+    .slice(0, 8);
+  const popularItems = (menuItems ?? []).filter(matchesSearch).slice(0, 4);
+  const lastOrder = pastOrders[0];
 
   const handleQuickAdd = (item: MenuItem) => {
     addItem(item, [], 1);
@@ -70,14 +101,17 @@ export default function HomeScreen() {
           <Image source={logo} style={styles.brandLogo} resizeMode="contain" />
           <View>
             <Text style={styles.brandTitle}>{BRAND.name}</Text>
-            <View style={styles.addressRow}>
+            <Pressable
+              style={styles.addressRow}
+              onPress={() => router.push("/profile")}
+            >
               <MapPin size={12} color="#3A2018" />
               <Text style={styles.addressText} numberOfLines={1}>
                 {selectedAddress
                   ? `${selectedAddress.label}: ${selectedAddress.address_line_1}`
                   : "Add a delivery address"}
               </Text>
-            </View>
+            </Pressable>
           </View>
         </View>
 
@@ -195,6 +229,77 @@ export default function HomeScreen() {
           ))}
         </ScrollView>
 
+        {lastOrder && lastOrder.status === "delivered" && (
+          <Pressable
+            style={styles.reorderBanner}
+            onPress={() => {
+              const n = reorderToCart(lastOrder);
+              if (n > 0) router.push("/cart");
+              else router.push("/menu");
+            }}
+          >
+            <View style={styles.reorderBannerLeft}>
+              <RotateCcw size={16} color="#3A2018" />
+              <View>
+                <Text style={styles.reorderBannerTitle}>Order again</Text>
+                <Text style={styles.reorderBannerSub} numberOfLines={1}>
+                  {lastOrder.items
+                    .map((i) => i.item_name)
+                    .slice(0, 2)
+                    .join(", ")}
+                </Text>
+              </View>
+            </View>
+            <ChevronRight size={18} color="#3A2018" />
+          </Pressable>
+        )}
+
+        {favoriteItems.length > 0 && (
+          <>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Your favourites</Text>
+              <Pressable onPress={() => router.push("/menu")}>
+                <Text style={styles.seeAllText}>See all</Text>
+              </Pressable>
+            </View>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.featuredRow}
+            >
+              {favoriteItems.map((item) => (
+                <View key={item.id} style={styles.featuredCard}>
+                  <View style={styles.featuredImageContainer}>
+                    <Image
+                      source={{
+                        uri: resolveMenuImageUrl(item, categories ?? []),
+                      }}
+                      style={styles.featuredImage}
+                    />
+                    <View style={styles.favOnCard}>
+                      <FavoriteButton itemId={item.id} size={14} />
+                    </View>
+                  </View>
+                  <View style={styles.featuredInfo}>
+                    <Text style={styles.featuredTitle} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <View style={styles.cardBottom}>
+                      <Text style={styles.priceText}>Rs. {item.price}</Text>
+                      <Pressable
+                        style={styles.addSmallButton}
+                        onPress={() => handleQuickAdd(item)}
+                      >
+                        <Plus size={16} color="#FFFFFF" strokeWidth={3} />
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+          </>
+        )}
+
         {/* Featured Chef Specials Carousel */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Featured Specials</Text>
@@ -249,7 +354,7 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.popularList}>
-          {menuItems.slice(0, 4).map((item) => (
+          {popularItems.map((item) => (
             <View key={item.id} style={styles.popularItemCard}>
               <Image
                 source={{ uri: resolveMenuImageUrl(item, categories ?? []) }}
@@ -295,6 +400,8 @@ export default function HomeScreen() {
           <ChevronRight size={18} color="#3A2018" />
         </Pressable>
       </ScrollView>
+
+      <QuickCallFab />
 
       {/* Floating Cart CTA (appears when items in cart) */}
       {itemCount > 0 && (
@@ -575,6 +682,39 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.06,
     shadowRadius: 12,
+  },
+  reorderBanner: {
+    marginHorizontal: 16,
+    marginTop: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    borderRadius: 18,
+    padding: 14,
+  },
+  reorderBannerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flex: 1,
+  },
+  reorderBannerTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  reorderBannerSub: {
+    fontSize: 11,
+    color: "#806D63",
+    marginTop: 2,
+  },
+  favOnCard: {
+    position: "absolute",
+    top: 8,
+    right: 8,
   },
   featuredImageContainer: {
     height: 130,

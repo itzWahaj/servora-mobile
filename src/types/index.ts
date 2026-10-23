@@ -75,6 +75,24 @@ export interface CustomerProfile {
   email: string;
   phone: string;
   tier: "VIP Gold" | "Platinum" | "Silver" | "Member";
+  loyalty_points?: number;
+  orders_count?: number;
+  lifetime_spend?: number;
+  favorites_count?: number;
+}
+
+export interface LoyaltySummary {
+  loyalty_points: number;
+  loyalty_tier: CustomerProfile["tier"];
+  orders_count: number;
+  lifetime_spend: number;
+  favorites_count: number;
+  points_per_rupees: number;
+}
+
+export interface OrderRating {
+  score: number;
+  comment?: string;
 }
 
 export interface CustomerOrder {
@@ -86,6 +104,7 @@ export interface CustomerOrder {
   status: OrderStatus;
   order_type: OrderType;
   items: {
+    menu_item_id?: number;
     item_name: string;
     quantity: number;
     unit_price: number;
@@ -95,9 +114,12 @@ export interface CustomerOrder {
   subtotal: number;
   delivery_fee: number;
   tax_amount: number;
+  tip_amount?: number;
   total: number;
   delivery_address: Address;
   payment_method: PaymentMethod;
+  loyalty_points_awarded?: number;
+  rating?: OrderRating | null;
   rider?: {
     name: string;
     phone: string;

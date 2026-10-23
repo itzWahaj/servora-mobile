@@ -1,16 +1,17 @@
 import React, { useEffect } from "react";
 import { View, Text, StyleSheet, Pressable } from "react-native";
-import { Clock, Power } from "lucide-react-native";
+import { Power } from "lucide-react-native";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 
 type Props = {
-  /** Poll interval for live updates (ms). Default 20s. */
+  /** Poll interval for live updates (ms). */
   pollMs?: number;
   compact?: boolean;
 };
 
 /**
- * Live banner driven by admin "Orders Paused" / Online toggle (Django).
+ * Shows only when the store is closed / orders paused.
+ * Hidden while open — no "Open for orders" banner.
  */
 export function StoreStatusBanner({ pollMs = 8_000, compact }: Props) {
   const restaurant = useRestaurantStore((s) => s.restaurant);
@@ -29,24 +30,14 @@ export function StoreStatusBanner({ pollMs = 8_000, compact }: Props) {
     return null;
   }
 
-  const open = isAcceptingOrders === true;
-  const eta = restaurant?.estimated_delivery_minutes ?? 25;
-
-  if (open) {
-    return (
-      <View style={[styles.banner, styles.bannerOpen, compact && styles.compact]}>
-        <View style={styles.dotOpen} />
-        <Clock size={14} color="#4D8A35" />
-        <Text style={styles.textOpen}>
-          Open for orders · ~{eta} min delivery
-        </Text>
-      </View>
-    );
+  // Only render the closed state
+  if (isAcceptingOrders !== false) {
+    return null;
   }
 
   return (
     <Pressable
-      style={[styles.banner, styles.bannerClosed, compact && styles.compact]}
+      style={[styles.banner, compact && styles.compact]}
       onPress={() => void fetchStatus({ force: true })}
     >
       <Power size={14} color="#FFFFFF" />
@@ -74,29 +65,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
+    backgroundColor: "#D9362B",
   },
   compact: {
     paddingVertical: 10,
-  },
-  bannerOpen: {
-    backgroundColor: "#EAF4E6",
-    borderWidth: 1,
-    borderColor: "#C5DDBB",
-  },
-  bannerClosed: {
-    backgroundColor: "#D9362B",
-  },
-  dotOpen: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#4D8A35",
-  },
-  textOpen: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#2F5C22",
   },
   closedCopy: {
     flex: 1,

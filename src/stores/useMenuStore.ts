@@ -58,9 +58,12 @@ export const useMenuStore = create<MenuState>((set, get) => ({
     } catch (e) {
       const message =
         e instanceof Error ? e.message : "Could not load menu";
+      const throttled = /throttl/i.test(message);
       set({
         isLoading: false,
-        error: `${message}. Check EXPO_PUBLIC_MENU_API_URL / backend.`,
+        error: throttled
+          ? message
+          : `${message}. Check EXPO_PUBLIC_MENU_API_URL / backend.`,
       });
     }
   },

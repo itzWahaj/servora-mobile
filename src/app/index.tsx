@@ -3,7 +3,6 @@ import {
   View,
   Text,
   ScrollView,
-  TextInput,
   Pressable,
   Image,
   StyleSheet,
@@ -14,7 +13,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
   MapPin,
-  Search,
   Clock,
   Sparkles,
   Plus,
@@ -35,12 +33,14 @@ import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { QuickCallFab } from "@/components/QuickCallFab";
+import { HomeSearch, HomeSearchButton } from "@/components/HomeSearch";
 import { MenuItem } from "@/types";
 
 const logo = require("../../assets/images/logo.jpg");
 
 export default function HomeScreen() {
   const router = useRouter();
+  const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const addItem = useCartStore((s) => s.addItem);
@@ -69,23 +69,30 @@ export default function HomeScreen() {
     if (customer) void fetchMyOrders();
   }, [customer, fetchMyOrders]);
 
-  const q = search.trim().toLowerCase();
-  const matchesSearch = (item: MenuItem) =>
-    !q ||
-    item.name.toLowerCase().includes(q) ||
-    (item.description || "").toLowerCase().includes(q);
-
-  const featuredItems = (menuItems ?? []).filter(
-    (i) => i.is_featured && matchesSearch(i)
-  );
+  const featuredItems = (menuItems ?? []).filter((i) => i.is_featured);
   const favoriteItems = (menuItems ?? [])
-    .filter((i) => favoriteIds.includes(i.id) && matchesSearch(i))
+    .filter((i) => favoriteIds.includes(i.id))
     .slice(0, 8);
-  const popularItems = (menuItems ?? []).filter(matchesSearch).slice(0, 4);
+  const popularItems = (menuItems ?? []).slice(0, 4);
   const lastOrder = pastOrders[0];
+
+  const searchQuery = search.trim().toLowerCase();
+  const searchResults =
+    searchQuery.length >= 2
+      ? (menuItems ?? []).filter(
+          (i) =>
+            i.name.toLowerCase().includes(searchQuery) ||
+            (i.description || "").toLowerCase().includes(searchQuery)
+        )
+      : [];
 
   const handleQuickAdd = (item: MenuItem) => {
     addItem(item, [], 1);
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearch("");
   };
 
   const showMenuStatus =
@@ -115,17 +122,20 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        <Pressable
-          style={styles.cartIconButton}
-          onPress={() => router.push("/cart")}
-        >
-          <ShoppingBag size={20} color="#3A2018" />
-          {itemCount > 0 && (
-            <View style={styles.headerCartBadge}>
-              <Text style={styles.headerCartBadgeText}>{itemCount}</Text>
-            </View>
-          )}
-        </Pressable>
+        <View style={styles.headerActions}>
+          <HomeSearchButton onPress={() => setSearchOpen(true)} />
+          <Pressable
+            style={styles.cartIconButton}
+            onPress={() => router.push("/cart")}
+          >
+            <ShoppingBag size={20} color="#3A2018" />
+            {itemCount > 0 && (
+              <View style={styles.headerCartBadge}>
+                <Text style={styles.headerCartBadgeText}>{itemCount}</Text>
+              </View>
+            )}
+          </Pressable>
+        </View>
       </View>
 
       <StoreStatusBanner />
@@ -135,18 +145,6 @@ export default function HomeScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Search Bar */}
-        <View style={styles.searchBar}>
-          <Search size={18} color="#806D63" />
-          <TextInput
-            placeholder="Search pizzas, fries, paratha rolls..."
-            placeholderTextColor="#806D63"
-            value={search}
-            onChangeText={setSearch}
-            style={styles.searchInput}
-          />
-        </View>
-
         {/* Brand hero */}
         <View style={styles.promoBanner}>
           <View style={styles.promoContent}>
@@ -428,6 +426,16 @@ export default function HomeScreen() {
           </Pressable>
         </View>
       )}
+
+      <HomeSearch
+        visible={searchOpen}
+        query={search}
+        onQueryChange={setSearch}
+        onClose={closeSearch}
+        results={searchResults}
+        categories={categories ?? []}
+        onAdd={handleQuickAdd}
+      />
     </SafeAreaView>
   );
 }
@@ -477,6 +485,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: "#806D63",
   },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   cartIconButton: {
     width: 40,
     height: 40,
@@ -509,31 +522,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingBottom: 110,
   },
-  searchBar: {
-    marginHorizontal: 16,
-    marginTop: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 10,
-    shadowColor: "#3A2018",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-  },
-  searchInput: {
-    flex: 1,
-    color: "#2B1A15",
-    fontSize: 13,
-  },
   promoBanner: {
     marginHorizontal: 16,
-    marginTop: 16,
+    marginTop: 14,
     borderRadius: 24,
     backgroundColor: "#F5EDE4",
     borderColor: "#E9DED5",

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -7,23 +7,27 @@ import {
   Pressable,
   Image,
   StyleSheet,
-  Modal,
   ActivityIndicator,
   RefreshControl,
+  Modal,
+  type GestureResponderEvent,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Search,
   Plus,
-  Minus,
-  X,
   Sparkles,
   ShoppingBag,
-  Check,
   Clock,
   Heart,
   Flame,
+  X,
+  SlidersHorizontal,
+  Check,
 } from "lucide-react-native";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { useCartStore } from "@/stores/useCartStore";
@@ -33,32 +37,54 @@ import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { MenuSkeletonList } from "@/components/Skeleton";
-import { MenuItem, ItemModifier, CartItemModifier } from "@/types";
+import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
+import {
+  AddToCartFlyOverlay,
+  measureCenter,
+  type CartFly,
+} from "@/components/AddToCartFly";
+import { CartItemModifier, MenuItem } from "@/types";
 
-const FILTERS: { id: MenuFilter; label: string; icon?: typeof Sparkles }[] = [
-  { id: "all", label: "All" },
-  { id: "featured", label: "Chef picks", icon: Sparkles },
-  { id: "favorites", label: "Saved", icon: Heart },
-  { id: "fast", label: "Under 20m", icon: Clock },
-  { id: "under500", label: "Under 500" },
-  { id: "spicy", label: "Spicy", icon: Flame },
+const FILTERS: {
+  id: MenuFilter;
+  label: string;
+  hint: string;
+  icon?: typeof Sparkles;
+}[] = [
+  { id: "all", label: "All", hint: "Full menu" },
+  {
+    id: "featured",
+    label: "Chef picks",
+    hint: "House specials",
+    icon: Sparkles,
+  },
+  { id: "favorites", label: "Saved", hint: "Your favourites", icon: Heart },
+  { id: "fast", label: "Under 20m", hint: "Quick prep", icon: Clock },
+  { id: "under500", label: "Under 500", hint: "Budget bites" },
+  { id: "spicy", label: "Spicy", hint: "Heat lovers", icon: Flame },
 ];
 
 export default function MenuScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { itemId: itemIdParam } = useLocalSearchParams<{ itemId?: string }>();
   const [selectedCatId, setSelectedCatId] = useState<number | "all">("all");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<MenuFilter>("all");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
-  const [quantity, setQuantity] = useState(1);
-  const [selectedModifiers, setSelectedModifiers] = useState<CartItemModifier[]>([]);
-  const [notes, setNotes] = useState("");
+  const [flights, setFlights] = useState<CartFly[]>([]);
+  const cartRef = useRef<View>(null);
+  const categoryScrollRef = useRef<ScrollView>(null);
+  const categoryOffsets = useRef<Record<string, number>>({});
 
   const categories = useMenuStore((s) => s.categories);
   const menuItems = useMenuStore((s) => s.menuItems);
   const isLoading = useMenuStore((s) => s.isLoading);
   const error = useMenuStore((s) => s.error);
   const fetchMenu = useMenuStore((s) => s.fetchMenu);
+  const pendingCategoryId = useMenuStore((s) => s.pendingCategoryId);
+  const setPendingCategoryId = useMenuStore((s) => s.setPendingCategoryId);
 
   const addItem = useCartStore((s) => s.addItem);
   const itemCount = useCartStore((s) => s.getItemCount());
@@ -98,119 +124,108 @@ export default function MenuScreen() {
     });
   }, [menuItems, selectedCatId, search, filter, favoriteIds]);
 
-  /** Size / Pieces / Flavor are single-choice; extras stay multi-select */
-  const isExclusiveGroup = (groupName: string) => {
-    const g = groupName.toLowerCase();
-    return (
-      g === "size" ||
-      g === "pieces" ||
-      g === "flavor" ||
-      g === "crust"
-    );
-  };
-
-  const groupModifiers = (mods: ItemModifier[]) => {
-    const groups = new Map<string, ItemModifier[]>();
-    for (const mod of mods) {
-      const list = groups.get(mod.group_name) ?? [];
-      list.push(mod);
-      groups.set(mod.group_name, list);
-    }
-    return Array.from(groups.entries());
-  };
-
-  const handleOpenCustomize = (item: MenuItem) => {
+  const handleOpenCustomize = useCallback((item: MenuItem) => {
     setCustomizingItem(item);
-    setQuantity(1);
-    setNotes("");
+  }, []);
 
-    // Pre-select defaults (e.g. Medium / Regular) so one size is always chosen
-    const defaults = (item.modifiers ?? [])
-      .filter((m) => m.is_default)
-      .map((m) => ({
-        id: m.id,
-        modifier_name: m.name,
-        price_adjustment: m.price_adjustment,
-      }));
+  const scrollToCategory = useCallback((id: number | "all") => {
+    const key = String(id);
+    const x = categoryOffsets.current[key];
+    if (typeof x !== "number") return;
+    categoryScrollRef.current?.scrollTo({
+      x: Math.max(0, x - 16),
+      animated: true,
+    });
+  }, []);
 
-    // If an exclusive group has no default, pick the first option
-    const grouped = groupModifiers(item.modifiers ?? []);
-    const withFallbacks = [...defaults];
-    for (const [groupName, mods] of grouped) {
-      if (!isExclusiveGroup(groupName)) continue;
-      const hasPick = withFallbacks.some((s) =>
-        mods.some((m) => m.id === s.id)
-      );
-      if (!hasPick && mods.length > 0) {
-        const first = mods[0];
-        withFallbacks.push({
-          id: first.id,
-          modifier_name: first.name,
-          price_adjustment: first.price_adjustment,
-        });
-      }
-    }
-    setSelectedModifiers(withFallbacks);
-  };
+  // Apply + highlight category when arriving from home category tap
+  useEffect(() => {
+    if (pendingCategoryId == null) return;
+    const id = pendingCategoryId;
+    const exists =
+      (categories ?? []).length === 0 ||
+      (categories ?? []).some((c) => c.id === id);
+    if (!exists) return;
+    setSelectedCatId(id);
+    setFilter("all");
+    setPendingCategoryId(null);
+    // Wait a tick so layouts/offsets exist, then scroll chip into view
+    const t = setTimeout(() => scrollToCategory(id), 80);
+    return () => clearTimeout(t);
+  }, [
+    pendingCategoryId,
+    categories,
+    setPendingCategoryId,
+    scrollToCategory,
+  ]);
 
-  const handleSelectModifier = (mod: ItemModifier) => {
-    if (isExclusiveGroup(mod.group_name)) {
-      // Radio: replace any other option from the same group
-      setSelectedModifiers((prev) => {
-        const withoutGroup = prev.filter((m) => {
-          const original = customizingItem?.modifiers?.find((x) => x.id === m.id);
-          return original?.group_name !== mod.group_name;
-        });
-        return [
-          ...withoutGroup,
-          {
-            id: mod.id,
-            modifier_name: mod.name,
-            price_adjustment: mod.price_adjustment,
-          },
-        ];
-      });
-      return;
-    }
+  // Open item customizer when arriving from home search (or deep link)
+  useEffect(() => {
+    const raw = Array.isArray(itemIdParam) ? itemIdParam[0] : itemIdParam;
+    if (!raw || menuItems.length === 0) return;
+    const id = Number(raw);
+    if (!Number.isFinite(id)) return;
+    const item = menuItems.find((i) => i.id === id);
+    if (!item) return;
+    handleOpenCustomize(item);
+    router.setParams({ itemId: undefined });
+  }, [itemIdParam, menuItems, router, handleOpenCustomize]);
 
-    // Checkbox: toggle extras
-    setSelectedModifiers((prev) => {
-      const exists = prev.find((m) => m.id === mod.id);
-      if (exists) return prev.filter((m) => m.id !== mod.id);
-      return [
+  const launchFly = useCallback(
+    async (item: MenuItem, fromX: number, fromY: number) => {
+      const target = await measureCenter(cartRef);
+      if (!target) return;
+      setFlights((prev) => [
         ...prev,
         {
-          id: mod.id,
-          modifier_name: mod.name,
-          price_adjustment: mod.price_adjustment,
+          id: `${item.id}-${Date.now()}`,
+          imageUri: resolveMenuImageUrl(item, categories ?? []),
+          fromX,
+          fromY,
+          toX: target.x,
+          toY: target.y,
         },
-      ];
-    });
-  };
+      ]);
+    },
+    [categories]
+  );
 
-  const calculateCustomTotal = () => {
-    if (!customizingItem) return 0;
-    const modTotal = selectedModifiers.reduce(
-      (acc, m) => acc + m.price_adjustment,
-      0
-    );
-    return (customizingItem.price + modTotal) * quantity;
-  };
-
-  const formatModPrice = (mod: ItemModifier) => {
-    if (!customizingItem) return "";
-    if (isExclusiveGroup(mod.group_name)) {
-      const total = customizingItem.price + mod.price_adjustment;
-      return `Rs. ${total}`;
+  const handleQuickAdd = (item: MenuItem, event?: GestureResponderEvent) => {
+    const { pageX, pageY } = event?.nativeEvent ?? {};
+    // Items with modifiers open the sheet; plain items fly straight into cart
+    if (item.modifiers && item.modifiers.length > 0) {
+      handleOpenCustomize(item);
+      return;
     }
-    if (mod.price_adjustment === 0) return "Included";
-    return `+Rs. ${mod.price_adjustment}`;
+    addItem(item, [], 1);
+    if (typeof pageX === "number" && typeof pageY === "number") {
+      void launchFly(item, pageX, pageY);
+    }
   };
 
-  const handleAddToCart = () => {
-    if (!customizingItem) return;
-    addItem(customizingItem, selectedModifiers, quantity, notes);
+  const handleCustomizeAdd = (
+    item: MenuItem,
+    modifiers: CartItemModifier[],
+    quantity: number,
+    notes: string
+  ) => {
+    addItem(item, modifiers, quantity, notes);
     setCustomizingItem(null);
+    void (async () => {
+      const target = await measureCenter(cartRef);
+      if (!target) return;
+      setFlights((prev) => [
+        ...prev,
+        {
+          id: `${item.id}-${Date.now()}`,
+          imageUri: resolveMenuImageUrl(item, categories ?? []),
+          fromX: target.x,
+          fromY: target.y + 160,
+          toX: target.x,
+          toY: target.y,
+        },
+      ]);
+    })();
   };
 
   return (
@@ -221,40 +236,74 @@ export default function MenuScreen() {
           <Text style={styles.title}>Menu & Gourmet Recipes</Text>
           <Text style={styles.subtitle}>Foodie's Lounge pizza, fries & rolls</Text>
         </View>
-        <Pressable
-          style={styles.cartBtn}
-          onPress={() => router.push("/cart")}
-        >
-          <ShoppingBag size={18} color="#3A2018" />
-          {itemCount > 0 && (
-            <View style={styles.cartBadge}>
-              <Text style={styles.cartBadgeText}>{itemCount}</Text>
-            </View>
-          )}
-        </Pressable>
+        <View ref={cartRef} collapsable={false}>
+          <Pressable
+            style={styles.cartBtn}
+            onPress={() => router.push("/cart")}
+          >
+            <ShoppingBag size={18} color="#3A2018" />
+            {itemCount > 0 && (
+              <View style={styles.cartBadge}>
+                <Text style={styles.cartBadgeText}>{itemCount}</Text>
+              </View>
+            )}
+          </Pressable>
+        </View>
       </View>
 
       <StoreStatusBanner compact />
 
-      {/* Search Input */}
-      <View style={styles.searchBar}>
-        <Search size={16} color="#806D63" />
-        <TextInput
-          placeholder="Search items, ingredients, toppings..."
-          placeholderTextColor="#806D63"
-          value={search}
-          onChangeText={setSearch}
-          onSubmitEditing={() => addRecentSearch(search)}
-          onBlur={() => addRecentSearch(search)}
-          style={styles.searchInput}
-          returnKeyType="search"
-        />
-        {search.length > 0 && (
-          <Pressable onPress={() => setSearch("")}>
-            <X size={16} color="#806D63" />
-          </Pressable>
-        )}
+      {/* Search + Filters */}
+      <View style={styles.searchRow}>
+        <View style={styles.searchBar}>
+          <Search size={16} color="#806D63" />
+          <TextInput
+            placeholder="Search items, ingredients, toppings..."
+            placeholderTextColor="#806D63"
+            value={search}
+            onChangeText={setSearch}
+            onSubmitEditing={() => addRecentSearch(search)}
+            onBlur={() => addRecentSearch(search)}
+            style={styles.searchInput}
+            returnKeyType="search"
+          />
+          {search.length > 0 && (
+            <Pressable onPress={() => setSearch("")}>
+              <X size={16} color="#806D63" />
+            </Pressable>
+          )}
+        </View>
+        <Pressable
+          style={[
+            styles.filterButton,
+            filter !== "all" && styles.filterButtonActive,
+          ]}
+          onPress={() => setFiltersOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Open filters"
+        >
+          <SlidersHorizontal
+            size={16}
+            color={filter !== "all" ? "#FFFFFF" : "#3A2018"}
+          />
+          {filter !== "all" && <View style={styles.filterButtonDot} />}
+        </Pressable>
       </View>
+
+      {filter !== "all" && (
+        <View style={styles.activeFilterBar}>
+          <Text style={styles.activeFilterLabel}>
+            {FILTERS.find((f) => f.id === filter)?.label ?? "Filtered"}
+          </Text>
+          <Pressable
+            onPress={() => setFilter("all")}
+            hitSlop={8}
+            style={styles.activeFilterClear}
+          >
+            <Text style={styles.activeFilterClearText}>Clear</Text>
+          </Pressable>
+        </View>
+      )}
 
       {recentSearches.length > 0 && !search && (
         <View style={styles.recentWrap}>
@@ -283,49 +332,19 @@ export default function MenuScreen() {
         </View>
       )}
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterRow}
-      >
-        {FILTERS.map((f) => {
-          const active = filter === f.id;
-          const Icon = f.icon;
-          return (
-            <Pressable
-              key={f.id}
-              style={[styles.filterChip, active && styles.filterChipActive]}
-              onPress={() => setFilter(f.id)}
-            >
-              {Icon ? (
-                <Icon
-                  size={12}
-                  color={active ? "#FFFFFF" : "#806D63"}
-                  fill={f.id === "favorites" && active ? "#FFFFFF" : "transparent"}
-                />
-              ) : null}
-              <Text
-                style={[
-                  styles.filterChipText,
-                  active && styles.filterChipTextActive,
-                ]}
-              >
-                {f.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {/* Categories — same image + label style as Home */}
+      {/* Categories — image + label style */}
       <View style={styles.categoriesContainer}>
         <ScrollView
+          ref={categoryScrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.categoriesRow}
         >
           <Pressable
             style={styles.categoryCard}
+            onLayout={(e) => {
+              categoryOffsets.current.all = e.nativeEvent.layout.x;
+            }}
             onPress={() => setSelectedCatId("all")}
           >
             <View
@@ -355,6 +374,10 @@ export default function MenuScreen() {
               <Pressable
                 key={cat.id}
                 style={styles.categoryCard}
+                onLayout={(e) => {
+                  categoryOffsets.current[String(cat.id)] =
+                    e.nativeEvent.layout.x;
+                }}
                 onPress={() => setSelectedCatId(cat.id)}
               >
                 <Image
@@ -462,7 +485,7 @@ export default function MenuScreen() {
 
                     <Pressable
                       style={styles.customizeBtn}
-                      onPress={() => handleOpenCustomize(item)}
+                      onPress={(e) => handleQuickAdd(item, e)}
                     >
                       <Plus size={14} color="#FFFFFF" strokeWidth={3} />
                       <Text style={styles.customizeBtnText}>Add</Text>
@@ -475,156 +498,156 @@ export default function MenuScreen() {
         )}
       </ScrollView>
 
-      {/* Item Customizer Modal */}
-      {customizingItem && (
-        <Modal
-          visible={!!customizingItem}
-          animationType="slide"
-          transparent={true}
-          onRequestClose={() => setCustomizingItem(null)}
-        >
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContainer}>
-              {/* Modal Header */}
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>{customizingItem.name}</Text>
-                <Pressable
-                  style={styles.closeBtn}
-                  onPress={() => setCustomizingItem(null)}
-                >
-                  <X size={18} color="#806D63" />
-                </Pressable>
-              </View>
+      <Modal
+        visible={filtersOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFiltersOpen(false)}
+      >
+        <View style={styles.filterModalOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setFiltersOpen(false)}
+          />
+          <View
+            style={[
+              styles.filterModalSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) + 8 },
+            ]}
+          >
+            <View style={styles.filterModalHandleWrap}>
+              <View style={styles.filterModalHandle} />
+            </View>
 
-              <ScrollView
-                style={styles.modalBody}
-                showsVerticalScrollIndicator={false}
-              >
-                <Image
-                  source={{
-                    uri: resolveMenuImageUrl(
-                      customizingItem,
-                      categories ?? []
-                    ),
-                  }}
-                  style={styles.modalImage}
-                />
-                <Text style={styles.modalDesc}>
-                  {customizingItem.description}
+            <View style={styles.filterModalHeader}>
+              <View style={styles.filterModalHeaderText}>
+                <View style={styles.filterModalEyebrow}>
+                  <SlidersHorizontal size={12} color="#D9A51C" />
+                  <Text style={styles.filterModalEyebrowText}>Refine menu</Text>
+                </View>
+                <Text style={styles.filterModalTitle}>Filters</Text>
+                <Text style={styles.filterModalSubtitle}>
+                  Pick how you want to browse dishes
                 </Text>
+              </View>
+              <Pressable
+                style={styles.filterModalClose}
+                onPress={() => setFiltersOpen(false)}
+              >
+                <X size={18} color="#806D63" />
+              </Pressable>
+            </View>
 
-                {/* Modifiers Builder — grouped; Size/Pieces/Flavor are single-select */}
-                {customizingItem.modifiers &&
-                  customizingItem.modifiers.length > 0 && (
-                    <View style={styles.modifiersSection}>
-                      {groupModifiers(customizingItem.modifiers).map(
-                        ([groupName, mods]) => {
-                          const exclusive = isExclusiveGroup(groupName);
-                          return (
-                            <View key={groupName} style={styles.modGroup}>
-                              <Text style={styles.modSectionTitle}>
-                                {groupName.toUpperCase()}
-                                {exclusive ? " — CHOOSE ONE" : ""}
-                              </Text>
-                              {mods.map((mod) => {
-                                const isSelected = selectedModifiers.some(
-                                  (m) => m.id === mod.id
-                                );
-                                return (
-                                  <Pressable
-                                    key={mod.id}
-                                    style={[
-                                      styles.modRow,
-                                      isSelected && styles.modRowSelected,
-                                    ]}
-                                    onPress={() => handleSelectModifier(mod)}
-                                  >
-                                    <View style={styles.modLeft}>
-                                      <View
-                                        style={[
-                                          exclusive
-                                            ? styles.radio
-                                            : styles.checkbox,
-                                          isSelected &&
-                                            (exclusive
-                                              ? styles.radioActive
-                                              : styles.checkboxActive),
-                                        ]}
-                                      >
-                                        {isSelected &&
-                                          (exclusive ? (
-                                            <View style={styles.radioDot} />
-                                          ) : (
-                                            <Check
-                                              size={12}
-                                              color="#FFFFFF"
-                                              strokeWidth={3}
-                                            />
-                                          ))}
-                                      </View>
-                                      <Text style={styles.modName}>
-                                        {mod.name}
-                                      </Text>
-                                    </View>
-                                    <Text style={styles.modPrice}>
-                                      {formatModPrice(mod)}
-                                    </Text>
-                                  </Pressable>
-                                );
-                              })}
-                            </View>
-                          );
-                        }
+            <View style={styles.filterModalGrid}>
+              {FILTERS.map((f) => {
+                const active = filter === f.id;
+                const Icon = f.icon;
+                return (
+                  <Pressable
+                    key={f.id}
+                    style={[
+                      styles.filterModalCard,
+                      active && styles.filterModalCardActive,
+                    ]}
+                    onPress={() => setFilter(f.id)}
+                  >
+                    <View
+                      style={[
+                        styles.filterModalIconWrap,
+                        active && styles.filterModalIconWrapActive,
+                      ]}
+                    >
+                      {Icon ? (
+                        <Icon
+                          size={20}
+                          color={active ? "#FFFFFF" : "#3A2018"}
+                          fill={
+                            f.id === "favorites" && active
+                              ? "#FFFFFF"
+                              : "transparent"
+                          }
+                        />
+                      ) : (
+                        <Text
+                          style={[
+                            styles.filterThumbText,
+                            active && styles.filterThumbTextActive,
+                          ]}
+                        >
+                          {f.id === "under500" ? "Rs" : "All"}
+                        </Text>
                       )}
                     </View>
-                  )}
-
-                {/* Special Instructions Note */}
-                <View style={styles.instructionsSection}>
-                  <Text style={styles.instructionsLabel}>
-                    Special Instructions (Optional)
-                  </Text>
-                  <TextInput
-                    placeholder="e.g. Extra napkins, sauce on the side..."
-                    placeholderTextColor="#806D63"
-                    value={notes}
-                    onChangeText={setNotes}
-                    style={styles.instructionsInput}
-                  />
-                </View>
-              </ScrollView>
-
-              {/* Modal Footer / Add Button */}
-              <View style={styles.modalFooter}>
-                <View style={styles.quantityPicker}>
-                  <Pressable
-                    style={styles.qtyBtn}
-                    onPress={() => setQuantity(Math.max(1, quantity - 1))}
-                  >
-                    <Minus size={14} color="#3A2018" />
+                    <View style={styles.filterModalCardCopy}>
+                      <Text
+                        style={[
+                          styles.filterModalCardTitle,
+                          active && styles.filterModalCardTitleActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {f.label}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.filterModalCardHint,
+                          active && styles.filterModalCardHintActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {f.hint}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.filterModalCheck,
+                        active && styles.filterModalCheckActive,
+                      ]}
+                    >
+                      {active ? (
+                        <Check size={12} color="#3A2018" strokeWidth={3} />
+                      ) : null}
+                    </View>
                   </Pressable>
-                  <Text style={styles.qtyText}>{quantity}</Text>
-                  <Pressable
-                    style={styles.qtyBtn}
-                    onPress={() => setQuantity(quantity + 1)}
-                  >
-                    <Plus size={14} color="#3A2018" />
-                  </Pressable>
-                </View>
+                );
+              })}
+            </View>
 
-                <Pressable
-                  style={styles.addToCartSubmit}
-                  onPress={handleAddToCart}
-                >
-                  <Text style={styles.addToCartSubmitText}>
-                    Add to Cart • Rs. {calculateCustomTotal()}
-                  </Text>
-                </Pressable>
-              </View>
+            <View style={styles.filterModalFooter}>
+              <Pressable
+                style={styles.filterModalSecondary}
+                onPress={() => setFilter("all")}
+              >
+                <Text style={styles.filterModalSecondaryText}>Clear</Text>
+              </Pressable>
+              <Pressable
+                style={styles.filterModalPrimary}
+                onPress={() => setFiltersOpen(false)}
+              >
+                <Text style={styles.filterModalPrimaryText}>
+                  {filter === "all"
+                    ? "Show all dishes"
+                    : `Apply · ${FILTERS.find((f) => f.id === filter)?.label}`}
+                </Text>
+              </Pressable>
             </View>
           </View>
-        </Modal>
-      )}
+        </View>
+      </Modal>
+
+      <ItemCustomizeModal
+        item={customizingItem}
+        categories={categories ?? []}
+        onClose={() => setCustomizingItem(null)}
+        onAdd={handleCustomizeAdd}
+      />
+
+      <AddToCartFlyOverlay
+        flights={flights}
+        onFlightEnd={(id) =>
+          setFlights((prev) => prev.filter((f) => f.id !== id))
+        }
+      />
     </SafeAreaView>
   );
 }
@@ -636,21 +659,22 @@ const styles = StyleSheet.create({
   },
   header: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingTop: 8,
+    paddingBottom: 6,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
   title: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "900",
     color: "#3A2018",
     letterSpacing: -0.3,
   },
   subtitle: {
-    fontSize: 11,
+    fontSize: 10,
     color: "#806D63",
-    marginTop: 2,
+    marginTop: 1,
   },
   cartBtn: {
     width: 38,
@@ -678,26 +702,254 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "900",
   },
-  searchBar: {
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
     marginHorizontal: 16,
-    marginTop: 6,
+    marginTop: 4,
+    gap: 8,
+  },
+  searchBar: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",
     borderWidth: 1,
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     gap: 8,
   },
   searchInput: {
     flex: 1,
     color: "#2B1A15",
     fontSize: 12,
+    paddingVertical: 0,
+  },
+  filterButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterButtonActive: {
+    backgroundColor: "#3A2018",
+    borderColor: "#3A2018",
+  },
+  filterButtonDot: {
+    position: "absolute",
+    top: 7,
+    right: 7,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: "#D9A51C",
+    borderWidth: 1.5,
+    borderColor: "#3A2018",
+  },
+  activeFilterBar: {
+    marginHorizontal: 16,
+    marginTop: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "rgba(58, 32, 24, 0.06)",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  activeFilterLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#3A2018",
+  },
+  activeFilterClear: {
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  activeFilterClearText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#D9A51C",
+  },
+  filterModalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(43, 26, 21, 0.5)",
+    justifyContent: "flex-end",
+  },
+  filterModalSheet: {
+    backgroundColor: "#FFFCF7",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    borderColor: "#E9DED5",
+    shadowColor: "#3A2018",
+    shadowOffset: { width: 0, height: -8 },
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
+    elevation: 18,
+  },
+  filterModalHandleWrap: {
+    alignItems: "center",
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  filterModalHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E0D2C6",
+  },
+  filterModalHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    paddingHorizontal: 20,
+    paddingTop: 8,
+    paddingBottom: 14,
+  },
+  filterModalHeaderText: {
+    flex: 1,
+    paddingRight: 12,
+    gap: 4,
+  },
+  filterModalEyebrow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 2,
+  },
+  filterModalEyebrowText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#D9A51C",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+  },
+  filterModalTitle: {
+    fontSize: 22,
+    fontWeight: "900",
+    color: "#3A2018",
+    letterSpacing: -0.4,
+  },
+  filterModalSubtitle: {
+    fontSize: 12,
+    color: "#806D63",
+    lineHeight: 16,
+  },
+  filterModalClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterModalGrid: {
+    paddingHorizontal: 16,
+    gap: 10,
+  },
+  filterModalCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    borderRadius: 18,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+  },
+  filterModalCardActive: {
+    backgroundColor: "rgba(58, 32, 24, 0.06)",
+    borderColor: "#3A2018",
+  },
+  filterModalIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "#F5EDE4",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterModalIconWrapActive: {
+    backgroundColor: "#3A2018",
+  },
+  filterModalCardCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  filterModalCardTitle: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: "#2B1A15",
+  },
+  filterModalCardTitleActive: {
+    color: "#3A2018",
+  },
+  filterModalCardHint: {
+    fontSize: 11,
+    fontWeight: "500",
+    color: "#806D63",
+  },
+  filterModalCardHintActive: {
+    color: "#806D63",
+  },
+  filterModalCheck: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: "#E0D2C6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterModalCheckActive: {
+    backgroundColor: "#D9A51C",
+    borderColor: "#D9A51C",
+  },
+  filterModalFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+  },
+  filterModalSecondary: {
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    borderRadius: 16,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+  },
+  filterModalSecondaryText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  filterModalPrimary: {
+    flex: 1,
+    backgroundColor: "#3A2018",
+    paddingVertical: 13,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  filterModalPrimaryText: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "900",
   },
   categoriesContainer: {
-    marginTop: 12,
+    marginTop: 8,
   },
   categoriesRow: {
     paddingHorizontal: 16,
@@ -782,66 +1034,55 @@ const styles = StyleSheet.create({
   },
   recentWrap: {
     paddingHorizontal: 16,
-    marginBottom: 6,
+    marginTop: 4,
+    marginBottom: 2,
   },
   recentHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
-    marginBottom: 6,
+    marginBottom: 4,
   },
   recentLabel: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: "700",
     color: "#806D63",
   },
   recentClear: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: "700",
     color: "#D9A51C",
   },
   recentRow: {
-    gap: 8,
+    gap: 6,
   },
   recentChip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
+    gap: 4,
     backgroundColor: "#F5EDE4",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
   recentChipText: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: "600",
     color: "#2B1A15",
   },
-  filterRow: {
-    paddingHorizontal: 16,
-    gap: 8,
-    paddingBottom: 8,
-  },
-  filterChip: {
-    flexDirection: "row",
+  filterThumb: {
     alignItems: "center",
-    gap: 5,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#E9DED5",
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 12,
+    justifyContent: "center",
+    backgroundColor: "#F5EDE4",
   },
-  filterChipActive: {
+  filterThumbActive: {
     backgroundColor: "#3A2018",
-    borderColor: "#3A2018",
   },
-  filterChipText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#806D63",
+  filterThumbText: {
+    color: "#3A2018",
+    fontSize: 13,
+    fontWeight: "800",
   },
-  filterChipTextActive: {
+  filterThumbTextActive: {
     color: "#FFFFFF",
   },
   itemCard: {
@@ -949,189 +1190,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "900",
     color: "#FFFFFF",
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(43, 26, 21, 0.45)",
-    justifyContent: "flex-end",
-  },
-  modalContainer: {
-    backgroundColor: "#FFFCF7",
-    borderColor: "#E9DED5",
-    borderTopWidth: 1,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    maxHeight: "85%",
-    paddingBottom: 24,
-  },
-  modalHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: "#E9DED5",
-  },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: "800",
-    color: "#3A2018",
-  },
-  closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: "#F5EDE4",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  modalBody: {
-    padding: 16,
-  },
-  modalImage: {
-    width: "100%",
-    height: 160,
-    borderRadius: 20,
-    marginBottom: 12,
-  },
-  modalDesc: {
-    fontSize: 12,
-    color: "#806D63",
-    lineHeight: 18,
-    marginBottom: 16,
-  },
-  modifiersSection: {
-    marginBottom: 16,
-    gap: 14,
-  },
-  modGroup: {
-    marginBottom: 4,
-  },
-  modSectionTitle: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: "#D9A51C",
-    letterSpacing: 0.5,
-    marginBottom: 8,
-  },
-  modRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: "#FFFFFF",
-    marginBottom: 6,
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-  },
-  modRowSelected: {
-    borderColor: "#3A2018",
-    backgroundColor: "rgba(58, 32, 24, 0.06)",
-  },
-  modLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  checkbox: {
-    width: 18,
-    height: 18,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: "#806D63",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  checkboxActive: {
-    backgroundColor: "#3A2018",
-    borderColor: "#3A2018",
-  },
-  radio: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 1.5,
-    borderColor: "#806D63",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  radioActive: {
-    borderColor: "#3A2018",
-  },
-  radioDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#3A2018",
-  },
-  modName: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#2B1A15",
-  },
-  modPrice: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#3A2018",
-  },
-  instructionsSection: {
-    marginBottom: 20,
-  },
-  instructionsLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#806D63",
-    marginBottom: 6,
-  },
-  instructionsInput: {
-    backgroundColor: "#FFFFFF",
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 10,
-    fontSize: 12,
-    color: "#2B1A15",
-  },
-  modalFooter: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    gap: 12,
-  },
-  quantityPicker: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#F5EDE4",
-    borderRadius: 14,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    gap: 8,
-  },
-  qtyBtn: {
-    width: 24,
-    height: 24,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  qtyText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#2B1A15",
-    minWidth: 18,
-    textAlign: "center",
-  },
-  addToCartSubmit: {
-    flex: 1,
-    backgroundColor: "#3A2018",
-    paddingVertical: 12,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  addToCartSubmitText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "900",
   },
 });

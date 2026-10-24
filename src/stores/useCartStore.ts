@@ -16,6 +16,13 @@ interface CartState {
     quantity: number,
     notes?: string
   ) => void;
+  updateItem: (
+    cartId: string,
+    menuItem: MenuItem,
+    selectedModifiers: CartItemModifier[],
+    quantity: number,
+    notes?: string
+  ) => void;
   removeItem: (cartId: string) => void;
   updateQuantity: (cartId: string, quantity: number) => void;
   clearCart: () => void;
@@ -70,6 +77,33 @@ export const useCartStore = create<CartState>((set, get) => ({
           notes,
         },
       ];
+      persistItems(items);
+      return { items };
+    });
+  },
+
+  updateItem: (cartId, menuItem, selectedModifiers, quantity, notes) => {
+    if (quantity <= 0) {
+      get().removeItem(cartId);
+      return;
+    }
+    const modTotal = selectedModifiers.reduce(
+      (acc, m) => acc + m.price_adjustment,
+      0
+    );
+    const unitTotal = menuItem.price + modTotal;
+    set((state) => {
+      const items = state.items.map((item) => {
+        if (item.cart_id !== cartId) return item;
+        return {
+          ...item,
+          menu_item: menuItem,
+          quantity,
+          selected_modifiers: selectedModifiers,
+          item_total: unitTotal * quantity,
+          notes,
+        };
+      });
       persistItems(items);
       return { items };
     });

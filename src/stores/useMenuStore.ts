@@ -9,6 +9,9 @@ interface MenuState {
   isLoading: boolean;
   error: string | null;
   lastFetchedAt: number | null;
+  /** Set from Home so Menu can select that category on arrival */
+  pendingCategoryId: number | null;
+  setPendingCategoryId: (id: number | null) => void;
   fetchMenu: (opts?: { force?: boolean }) => Promise<void>;
 }
 
@@ -19,6 +22,8 @@ export const useMenuStore = create<MenuState>((set, get) => ({
   isLoading: false,
   error: null,
   lastFetchedAt: null,
+  pendingCategoryId: null,
+  setPendingCategoryId: (id) => set({ pendingCategoryId: id }),
 
   fetchMenu: async (opts) => {
     const { lastFetchedAt, isLoading } = get();

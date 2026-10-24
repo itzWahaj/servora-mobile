@@ -18,7 +18,11 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.flashiptechnologies.foodieslounge"
+      "package": "com.flashiptechnologies.foodieslounge",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
     },
     "web": {
       "output": "server",
@@ -32,6 +36,12 @@
           "backgroundColor": "#FFFCF7",
           "image": "./assets/images/logo.jpg",
           "imageWidth": 160
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Foodie's Lounge to use your location for delivery."
         }
       ]
     ],

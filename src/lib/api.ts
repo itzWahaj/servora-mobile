@@ -175,6 +175,8 @@ type ApiAddress = {
   address_line_2?: string;
   city: string;
   is_default?: boolean;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
 };
 
 type ApiOrderItem = {
@@ -232,6 +234,14 @@ const LABEL_TO_API: Record<Address["label"], string> = {
 };
 
 export function mapAddress(raw: ApiAddress): Address {
+  const lat =
+    raw.latitude === null || raw.latitude === undefined || raw.latitude === ""
+      ? null
+      : Number(raw.latitude);
+  const lng =
+    raw.longitude === null || raw.longitude === undefined || raw.longitude === ""
+      ? null
+      : Number(raw.longitude);
   return {
     id: Number(raw.id),
     label: LABEL_TO_UI[raw.label] || "Home",
@@ -239,6 +249,8 @@ export function mapAddress(raw: ApiAddress): Address {
     address_line_2: raw.address_line_2 ? String(raw.address_line_2) : undefined,
     city: String(raw.city ?? ""),
     is_default: Boolean(raw.is_default),
+    latitude: Number.isFinite(lat as number) ? (lat as number) : null,
+    longitude: Number.isFinite(lng as number) ? (lng as number) : null,
   };
 }
 
@@ -417,6 +429,8 @@ export async function createAddress(input: {
   address_line_2?: string;
   city: string;
   is_default?: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
 }): Promise<Address> {
   const raw = await apiFetch<ApiAddress>(
     "/api/accounts/addresses/",
@@ -428,11 +442,48 @@ export async function createAddress(input: {
         address_line_2: input.address_line_2?.trim() || "",
         city: input.city.trim() || "Faisalabad",
         is_default: input.is_default ?? true,
+        latitude: input.latitude ?? null,
+        longitude: input.longitude ?? null,
       }),
     },
     true
   );
   return mapAddress(raw);
+}
+
+export async function guestCheckout(input: {
+  full_name: string;
+  phone: string;
+  address_line_1: string;
+  address_line_2?: string;
+  city: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  label?: Address["label"];
+}): Promise<{ access: string; refresh: string; address: Address }> {
+  const data = await apiFetch<{
+    access: string;
+    refresh: string;
+    address: ApiAddress;
+  }>("/api/accounts/guest-checkout/", {
+    method: "POST",
+    body: JSON.stringify({
+      full_name: input.full_name.trim(),
+      phone: input.phone.trim(),
+      address_line_1: input.address_line_1.trim(),
+      address_line_2: input.address_line_2?.trim() || "",
+      city: input.city.trim() || "Faisalabad",
+      latitude: input.latitude ?? null,
+      longitude: input.longitude ?? null,
+      label: LABEL_TO_API[input.label || "Other"],
+    }),
+  });
+  await saveTokens(data.access, data.refresh);
+  return {
+    access: data.access,
+    refresh: data.refresh,
+    address: mapAddress(data.address),
+  };
 }
 
 export async function setDefaultAddress(id: number): Promise<Address> {

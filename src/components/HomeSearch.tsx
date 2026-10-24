@@ -8,10 +8,10 @@ import {
   StyleSheet,
   ScrollView,
   Keyboard,
+  type GestureResponderEvent,
 } from 'react-native';
 import Animated, {
   Easing,
-  FadeIn,
   FadeInDown,
   FadeOut,
   interpolate,
@@ -32,7 +32,8 @@ type Props = {
   onClose: () => void;
   results: MenuItem[];
   categories: Category[];
-  onAdd: (item: MenuItem) => void;
+  onAdd: (item: MenuItem, event?: GestureResponderEvent) => void;
+  onSelect: (item: MenuItem) => void;
 };
 
 const OPEN_MS = 340;
@@ -46,6 +47,7 @@ export function HomeSearch({
   results,
   categories,
   onAdd,
+  onSelect,
 }: Props) {
   const insets = useSafeAreaInsets();
   const inputRef = useRef<TextInput>(null);
@@ -98,7 +100,6 @@ export function HomeSearch({
   if (!mounted) return null;
 
   const trimmed = query.trim();
-  const showHint = trimmed.length > 0 && trimmed.length < 2;
   const showResults = trimmed.length >= 2;
 
   return (
@@ -150,24 +151,6 @@ export function HomeSearch({
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {trimmed.length === 0 && (
-            <Animated.Text
-              entering={FadeIn.duration(220)}
-              style={styles.hint}
-            >
-              Type at least 2 characters to search the menu
-            </Animated.Text>
-          )}
-
-          {showHint && (
-            <Animated.Text
-              entering={FadeIn.duration(180)}
-              style={styles.hint}
-            >
-              Keep typing… ({2 - trimmed.length} more)
-            </Animated.Text>
-          )}
-
           {showResults && results.length === 0 && (
             <Animated.View entering={FadeInDown.duration(240)} style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>No matches</Text>
@@ -185,8 +168,13 @@ export function HomeSearch({
                 exiting={FadeOut.duration(120)}
               >
                 <Pressable
-                  style={styles.resultCard}
-                  onPress={() => onAdd(item)}
+                  style={({ pressed }) => [
+                    styles.resultCard,
+                    pressed && styles.resultCardPressed,
+                  ]}
+                  onPress={() => onSelect(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${item.name}`}
                 >
                   <Image
                     source={{
@@ -213,7 +201,13 @@ export function HomeSearch({
                   </View>
                   <Pressable
                     style={styles.addBtn}
-                    onPress={() => onAdd(item)}
+                    onPress={(e) => {
+                      e?.stopPropagation?.();
+                      onAdd(item, e);
+                    }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Add ${item.name} to cart`}
                   >
                     <Plus size={16} color="#FFFFFF" strokeWidth={3} />
                   </Pressable>
@@ -316,13 +310,6 @@ const styles = StyleSheet.create({
     paddingBottom: 20,
     gap: 10,
   },
-  hint: {
-    textAlign: 'center',
-    color: '#806D63',
-    fontSize: 13,
-    fontWeight: '500',
-    paddingVertical: 28,
-  },
   emptyBox: {
     alignItems: 'center',
     paddingVertical: 28,
@@ -349,6 +336,10 @@ const styles = StyleSheet.create({
     borderColor: '#E9DED5',
     padding: 10,
     gap: 12,
+  },
+  resultCardPressed: {
+    backgroundColor: '#F5EDE4',
+    borderColor: '#D9C8B8',
   },
   resultImage: {
     width: 64,

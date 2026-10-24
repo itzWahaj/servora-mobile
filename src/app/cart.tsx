@@ -9,24 +9,31 @@ import {
   TextInput,
   ActivityIndicator,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
   Trash2,
   Plus,
   Minus,
   MapPin,
-  CreditCard,
   Banknote,
   Smartphone,
   ChevronRight,
+  ChevronLeft,
+  ChevronDown,
+  ChevronUp,
   ShieldCheck,
   ShoppingBag,
   Bike,
   Store,
   Sparkles,
   MessageSquare,
+  Navigation,
 } from "lucide-react-native";
+import * as Location from "expo-location";
 import { useCartStore } from "@/stores/useCartStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useOrderStore } from "@/stores/useOrderStore";
@@ -34,24 +41,82 @@ import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
+import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
 import { resolveMenuImageUrl } from "@/lib/menuImages";
-import { PaymentMethod } from "@/types";
+import {
+  CartItem,
+  CartItemModifier,
+  GuestDeliveryDraft,
+  MenuItem,
+  PaymentMethod,
+} from "@/types";
 
 const TIP_PRESETS = [0, 50, 100, 150];
 
+type CheckoutStep = "cart" | "delivery" | "payment" | "review";
+
+const STEPS: { id: CheckoutStep; label: string }[] = [
+  { id: "cart", label: "Cart" },
+  { id: "delivery", label: "Delivery" },
+  { id: "payment", label: "Pay" },
+  { id: "review", label: "Place" },
+];
+
+const PAYMENT_OPTIONS: {
+  id: PaymentMethod;
+  label: string;
+  hint: string;
+  Icon: typeof Banknote;
+}[] = [
+  {
+    id: "cod",
+    label: "Cash on Delivery",
+    hint: "Pay the rider when your order arrives",
+    Icon: Banknote,
+  },
+  {
+    id: "jazzcash",
+    label: "JazzCash Mobile",
+    hint: "Pay via JazzCash wallet / mobile account",
+    Icon: Smartphone,
+  },
+];
+
+/** Clearance so checkout CTA sits above the floating tab bar */
+const TAB_BAR_CONTENT = 68;
+
+/** Pakistani mobile: 03 followed by 9 digits (11 total) */
+const PK_MOBILE_RE = /^03\d{9}$/;
+
+function normalizePkMobile(raw: string): string {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("92") && digits.length >= 12) {
+    digits = `0${digits.slice(2)}`;
+  }
+  if (digits.length === 10 && digits.startsWith("3")) {
+    digits = `0${digits}`;
+  }
+  return digits.slice(0, 11);
+}
+
+function isValidPkMobile(raw: string): boolean {
+  return PK_MOBILE_RE.test(normalizePkMobile(raw));
+}
+
 export default function CartScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const tabClearance = TAB_BAR_CONTENT + Math.max(insets.bottom, 10);
   const {
     items,
-    removeItem,
     updateQuantity,
+    updateItem,
     clearCart,
     addItem,
     getSubtotal,
     getDeliveryFee,
     getTax,
     getTaxRate,
-    getTotal,
     getTip,
     getPayableTotal,
     getMinOrderAmount,
@@ -60,6 +125,10 @@ export default function CartScreen() {
 
   const customer = useAuthStore((s) => s.customer);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
+  const addresses = useAuthStore((s) => s.addresses);
+  const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
+  const addAddress = useAuthStore((s) => s.addAddress);
+  const ensureGuestCheckout = useAuthStore((s) => s.ensureGuestCheckout);
   const placeOrder = useOrderStore((s) => s.placeOrder);
   const isPlacing = useOrderStore((s) => s.isPlacing);
   const isAcceptingOrders = useRestaurantStore((s) => s.isAcceptingOrders);
@@ -75,23 +144,92 @@ export default function CartScreen() {
   const kitchenNotes = usePrefsStore((s) => s.kitchenNotes);
   const setKitchenNotes = usePrefsStore((s) => s.setKitchenNotes);
 
+  const [step, setStep] = useState<CheckoutStep>("cart");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cod");
   const [voucherCode, setVoucherCode] = useState("");
+  const [orderExpanded, setOrderExpanded] = useState(true);
+  const [guestName, setGuestName] = useState("");
+  const [guestPhone, setGuestPhone] = useState("");
+  const [guestStreet, setGuestStreet] = useState("");
+  const [guestCity, setGuestCity] = useState("Faisalabad");
+  const [guestLat, setGuestLat] = useState<number | null>(null);
+  const [guestLng, setGuestLng] = useState<number | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [showAddressForm, setShowAddressForm] = useState(false);
+  const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
+  const [editingCartId, setEditingCartId] = useState<string | null>(null);
+  const [editInitial, setEditInitial] = useState<{
+    modifiers: CartItemModifier[];
+    quantity: number;
+    notes: string;
+  } | null>(null);
+
+  const resolveFullItem = (item: MenuItem): MenuItem => {
+    const fromStore = menuItems.find((m) => m.id === item.id);
+    if (!fromStore) return item;
+    return {
+      ...fromStore,
+      ...item,
+      modifiers: fromStore.modifiers?.length
+        ? fromStore.modifiers
+        : item.modifiers,
+    };
+  };
+
+  const openEditCartItem = (cartItem: CartItem) => {
+    setEditingCartId(cartItem.cart_id);
+    setEditInitial({
+      modifiers: cartItem.selected_modifiers,
+      quantity: cartItem.quantity,
+      notes: cartItem.notes ?? "",
+    });
+    setCustomizingItem(resolveFullItem(cartItem.menu_item));
+  };
+
+  const openUpsellItem = (item: MenuItem) => {
+    setEditingCartId(null);
+    setEditInitial(null);
+    setCustomizingItem(resolveFullItem(item));
+  };
+
+  const closeCustomize = () => {
+    setCustomizingItem(null);
+    setEditingCartId(null);
+    setEditInitial(null);
+  };
+
+  const handleCustomizeSave = (
+    item: MenuItem,
+    modifiers: CartItemModifier[],
+    quantity: number,
+    notes: string
+  ) => {
+    if (editingCartId) {
+      updateItem(editingCartId, item, modifiers, quantity, notes);
+    } else {
+      addItem(item, modifiers, quantity, notes);
+    }
+    closeCustomize();
+  };
 
   useEffect(() => {
     void fetchStoreStatus();
   }, [fetchStoreStatus]);
+
+  useEffect(() => {
+    if (items.length === 0) setStep("cart");
+  }, [items.length]);
 
   const subtotal = getSubtotal();
   const deliveryFee = getDeliveryFee();
   const tax = getTax();
   const taxPct = Math.round(getTaxRate() * 100);
   const tip = getTip();
-  const foodTotal = getTotal();
   const grandTotal = getPayableTotal();
   const minOrder = getMinOrderAmount();
   const belowMin = !meetsMinOrder();
   const etaMins = restaurant?.estimated_delivery_minutes ?? 30;
+  const stepIndex = STEPS.findIndex((s) => s.id === step);
 
   const upsells = useMemo(() => {
     const inCart = new Set(items.map((i) => i.menu_item.id));
@@ -113,6 +251,132 @@ export default function CartScreen() {
     alert("No active voucher matches that code.");
   };
 
+  const guestDraftValid = () =>
+    guestName.trim().length >= 2 &&
+    isValidPkMobile(guestPhone) &&
+    guestStreet.trim().length >= 5 &&
+    guestCity.trim().length >= 2;
+
+  const buildGuestDraft = (): GuestDeliveryDraft => ({
+    full_name: guestName.trim(),
+    phone: normalizePkMobile(guestPhone),
+    address_line_1: guestStreet.trim(),
+    city: guestCity.trim() || "Faisalabad",
+    latitude: guestLat,
+    longitude: guestLng,
+  });
+
+  const canContinueFromDelivery = () => {
+    if (orderType !== "delivery") return true;
+    if (selectedAddress && !showAddressForm) return true;
+    return guestDraftValid();
+  };
+
+  const useDeviceLocation = async () => {
+    try {
+      setLocating(true);
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") {
+        alert("Location permission is required to fill your address.");
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      const { latitude, longitude } = pos.coords;
+      setGuestLat(latitude);
+      setGuestLng(longitude);
+      const places = await Location.reverseGeocodeAsync({
+        latitude,
+        longitude,
+      });
+      const place = places[0];
+      if (place) {
+        const street = [place.streetNumber, place.street, place.name]
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        const city =
+          place.city || place.subregion || place.region || guestCity || "Faisalabad";
+        if (street) setGuestStreet(street);
+        if (city) setGuestCity(city);
+      } else {
+        setGuestStreet((prev) =>
+          prev.trim()
+            ? prev
+            : `Near ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
+        );
+      }
+      setShowAddressForm(true);
+    } catch (e) {
+      alert(
+        e instanceof Error
+          ? e.message
+          : "Could not read your location. Enter the address manually."
+      );
+    } finally {
+      setLocating(false);
+    }
+  };
+
+  const goNext = async () => {
+    if (step === "cart") {
+      if (belowMin) {
+        alert(`Minimum order is Rs. ${minOrder}. Add a few more items.`);
+        return;
+      }
+      setStep("delivery");
+      return;
+    }
+    if (step === "delivery") {
+      if (orderType === "delivery") {
+        if (selectedAddress && !showAddressForm) {
+          setStep("payment");
+          return;
+        }
+        if (!guestDraftValid()) {
+          const phoneOk = isValidPkMobile(guestPhone);
+          alert(
+            !phoneOk && guestPhone.trim()
+              ? "Phone must be 11 digits starting with 03 (e.g. 03xxxxxxxxx)."
+              : "Enter your name, a valid 03xxxxxxxxx phone, and delivery street address to continue — no account needed."
+          );
+          setShowAddressForm(true);
+          return;
+        }
+        // Guests continue with draft; account is created at place-order.
+        // Signed-in users save address now.
+        if (customer) {
+          try {
+            await addAddress({
+              label: "Other",
+              address_line_1: guestStreet.trim(),
+              city: guestCity.trim() || "Faisalabad",
+              latitude: guestLat,
+              longitude: guestLng,
+            });
+            setShowAddressForm(false);
+          } catch (e) {
+            alert(e instanceof Error ? e.message : "Could not save address");
+            return;
+          }
+        }
+      }
+      setStep("payment");
+      return;
+    }
+    if (step === "payment") {
+      setStep("review");
+      setOrderExpanded(false);
+    }
+  };
+
+  const goBack = () => {
+    if (step === "delivery") setStep("cart");
+    else if (step === "payment") setStep("delivery");
+    else if (step === "review") setStep("payment");
+  };
+
   const handlePlaceOrder = async () => {
     if (items.length === 0) return;
     await fetchStoreStatus({ force: true });
@@ -120,25 +384,39 @@ export default function CartScreen() {
       alert("Orders are paused — the store is closed right now.");
       return;
     }
-    if (!customer) {
-      alert("Sign in from Profile to place an order.");
-      router.push("/profile");
-      return;
-    }
-    if (orderType === "delivery" && !selectedAddress) {
-      alert("Add a delivery address in Profile before placing an order.");
-      router.push("/profile");
-      return;
-    }
     if (belowMin) {
       alert(`Minimum order is Rs. ${minOrder}. Add a few more items.`);
+      setStep("cart");
       return;
     }
 
     try {
+      let address = selectedAddress;
+      if (orderType === "delivery") {
+        if ((!address || showAddressForm) && guestDraftValid()) {
+          if (customer) {
+            address = await addAddress({
+              label: "Other",
+              address_line_1: guestStreet.trim(),
+              city: guestCity.trim() || "Faisalabad",
+              latitude: guestLat,
+              longitude: guestLng,
+            });
+          } else {
+            address = await ensureGuestCheckout(buildGuestDraft());
+          }
+        }
+        if (!address?.id) {
+          alert("Add a delivery address to place your order.");
+          setStep("delivery");
+          setShowAddressForm(true);
+          return;
+        }
+      }
+
       await placeOrder({
         items,
-        address: selectedAddress,
+        address,
         paymentMethod,
         orderType,
         specialInstructions: kitchenNotes.trim(),
@@ -176,13 +454,191 @@ export default function CartScreen() {
   const storeClosed = isAcceptingOrders === false;
   const placeDisabled = isPlacing || storeClosed || belowMin;
 
+  const renderBillBreakdown = () => (
+    <View style={styles.billCard}>
+      <View style={styles.billCardHeader}>
+        <Text style={styles.billCardTitle}>Bill Breakdown</Text>
+        <Text style={styles.billCardBadge}>{items.length} items</Text>
+      </View>
+
+      <View style={styles.billBody}>
+        <View style={styles.billRow}>
+          <Text style={styles.billLabel}>Subtotal</Text>
+          <Text style={styles.billValue}>Rs. {subtotal}</Text>
+        </View>
+        <View style={styles.billRow}>
+          <Text style={styles.billLabel}>
+            {orderType === "pickup" ? "Pickup fee" : "Delivery fee"}
+          </Text>
+          <Text
+            style={[
+              styles.billValue,
+              deliveryFee === 0 && styles.billValueFree,
+            ]}
+          >
+            {deliveryFee === 0 ? "Free" : `Rs. ${deliveryFee}`}
+          </Text>
+        </View>
+        <View style={styles.billRow}>
+          <Text style={styles.billLabel}>Sales tax ({taxPct}%)</Text>
+          <Text style={styles.billValue}>Rs. {tax}</Text>
+        </View>
+        {tip > 0 ? (
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Rider tip</Text>
+            <Text style={styles.billValue}>Rs. {tip}</Text>
+          </View>
+        ) : null}
+      </View>
+
+      {belowMin ? (
+        <Text style={styles.minOrderHint}>
+          Minimum order Rs. {minOrder} (Rs. {minOrder - subtotal} more needed)
+        </Text>
+      ) : null}
+
+      <View style={styles.totalRow}>
+        <View>
+          <Text style={styles.totalLabel}>Total Payable</Text>
+          <Text style={styles.totalHint}>Incl. tax & fees</Text>
+        </View>
+        <Text style={styles.totalValue}>Rs. {grandTotal}</Text>
+      </View>
+    </View>
+  );
+
+  const renderOrderEditor = (compact = false) => (
+    <View style={styles.itemsList}>
+      {items.map((item) => (
+        <View key={item.cart_id} style={styles.cartItemRow}>
+          <Pressable
+            style={styles.cartItemMain}
+            onPress={() => openEditCartItem(item)}
+          >
+            <Image
+              source={{
+                uri: resolveMenuImageUrl(item.menu_item, categories),
+              }}
+              style={[styles.cartItemImg, compact && styles.cartItemImgCompact]}
+            />
+            <View style={styles.cartItemInfo}>
+              <Text style={styles.cartItemName}>{item.menu_item.name}</Text>
+              {item.selected_modifiers.length > 0 && (
+                <Text style={styles.cartItemModifiers}>
+                  +{" "}
+                  {item.selected_modifiers
+                    .map((m) => m.modifier_name)
+                    .join(", ")}
+                </Text>
+              )}
+              {item.notes ? (
+                <Text style={styles.cartItemNotes}>&quot;{item.notes}&quot;</Text>
+              ) : null}
+              <Text style={styles.cartItemEditHint}>Tap to edit options</Text>
+              <Text style={styles.cartItemPrice}>Rs. {item.item_total}</Text>
+            </View>
+          </Pressable>
+          <View style={styles.qtyControl}>
+            <Pressable
+              style={styles.qtyBtn}
+              onPress={() => updateQuantity(item.cart_id, item.quantity - 1)}
+            >
+              {item.quantity === 1 ? (
+                <Trash2 size={13} color="#D9362B" />
+              ) : (
+                <Minus size={13} color="#3A2018" />
+              )}
+            </Pressable>
+            <Text style={styles.qtyNumber}>{item.quantity}</Text>
+            <Pressable
+              style={styles.qtyBtn}
+              onPress={() => updateQuantity(item.cart_id, item.quantity + 1)}
+            >
+              <Plus size={13} color="#3A2018" />
+            </Pressable>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Review & Checkout</Text>
-        <Pressable onPress={clearCart}>
-          <Text style={styles.clearText}>Clear</Text>
-        </Pressable>
+        <View style={styles.headerLeft}>
+          {step !== "cart" ? (
+            <Pressable style={styles.backBtn} onPress={goBack} hitSlop={8}>
+              <ChevronLeft size={20} color="#3A2018" />
+            </Pressable>
+          ) : null}
+          <View>
+            <Text style={styles.headerTitle}>
+              {step === "cart"
+                ? "Your Cart"
+                : step === "delivery"
+                  ? "Delivery details"
+                  : step === "payment"
+                    ? "Payment"
+                    : "Review order"}
+            </Text>
+            <Text style={styles.headerSub}>
+              Step {stepIndex + 1} of {STEPS.length}
+            </Text>
+          </View>
+        </View>
+        {step === "cart" ? (
+          <Pressable onPress={clearCart}>
+            <Text style={styles.clearText}>Clear</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/* Step progress */}
+      <View style={styles.stepper}>
+        {STEPS.map((s, i) => {
+          const active = i === stepIndex;
+          const done = i < stepIndex;
+          return (
+            <React.Fragment key={s.id}>
+              {i > 0 ? (
+                <View
+                  style={[styles.stepLine, (done || active) && styles.stepLineOn]}
+                />
+              ) : null}
+              <Pressable
+                style={styles.stepItem}
+                onPress={() => {
+                  if (i <= stepIndex) setStep(s.id);
+                }}
+              >
+                <View
+                  style={[
+                    styles.stepDot,
+                    done && styles.stepDotDone,
+                    active && styles.stepDotActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.stepDotText,
+                      (done || active) && styles.stepDotTextOn,
+                    ]}
+                  >
+                    {done ? "✓" : i + 1}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.stepLabel,
+                    (done || active) && styles.stepLabelOn,
+                  ]}
+                >
+                  {s.label}
+                </Text>
+              </Pressable>
+            </React.Fragment>
+          );
+        })}
       </View>
 
       <StoreStatusBanner />
@@ -192,344 +648,553 @@ export default function CartScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Delivery vs Pickup */}
-        <View style={styles.fulfillmentRow}>
-          <Pressable
-            style={[
-              styles.fulfillmentBtn,
-              orderType === "delivery" && styles.fulfillmentActive,
-            ]}
-            onPress={() => setOrderType("delivery")}
-          >
-            <Bike
-              size={16}
-              color={orderType === "delivery" ? "#FFFFFF" : "#3A2018"}
-            />
-            <Text
-              style={[
-                styles.fulfillmentText,
-                orderType === "delivery" && styles.fulfillmentTextActive,
-              ]}
-            >
-              Delivery
-            </Text>
-          </Pressable>
-          <Pressable
-            style={[
-              styles.fulfillmentBtn,
-              orderType === "pickup" && styles.fulfillmentActive,
-            ]}
-            onPress={() => setOrderType("pickup")}
-          >
-            <Store
-              size={16}
-              color={orderType === "pickup" ? "#FFFFFF" : "#3A2018"}
-            />
-            <Text
-              style={[
-                styles.fulfillmentText,
-                orderType === "pickup" && styles.fulfillmentTextActive,
-              ]}
-            >
-              Pickup
-            </Text>
-          </Pressable>
-        </View>
-
-        {orderType === "delivery" ? (
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <View style={styles.cardHeaderLeft}>
-                <MapPin size={16} color="#3A2018" />
-                <Text style={styles.cardTitle}>Delivery Address</Text>
-              </View>
-              <Pressable onPress={() => router.push("/profile")}>
-                <Text style={styles.editLink}>
-                  {selectedAddress ? "Change" : "Add"}
-                </Text>
-              </Pressable>
-            </View>
-            {selectedAddress ? (
-              <>
-                <Text style={styles.addressLabel}>{selectedAddress.label}</Text>
-                <Text style={styles.addressDetail}>
-                  {selectedAddress.address_line_1}, {selectedAddress.city}
-                </Text>
-              </>
-            ) : (
-              <Text style={styles.addressDetail}>
-                {customer
-                  ? "No delivery address yet — add one in Profile."
-                  : "Sign in and add a delivery address in Profile."}
+        {/* ── STEP: CART ── */}
+        {step === "cart" && (
+          <>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                Your Order ({items.length} items)
               </Text>
-            )}
-            <Text style={styles.deliveryEstimate}>
-              Estimated arrival: ~{etaMins} minutes
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.card}>
-            <View style={styles.cardHeaderLeft}>
-              <Store size={16} color="#3A2018" />
-              <Text style={styles.cardTitle}>Pickup at lounge</Text>
+              {renderOrderEditor()}
             </View>
-            <Text style={styles.addressDetail}>
-              {restaurant?.address || "Main D Ground Near Baba Tikka, Faisalabad"}
-            </Text>
-            <Text style={styles.deliveryEstimate}>
-              Ready in ~{Math.max(15, Math.round(etaMins * 0.6))} minutes
-            </Text>
-          </View>
+
+            {upsells.length > 0 && (
+              <View style={styles.card}>
+                <View style={styles.cardHeaderLeft}>
+                  <Sparkles size={14} color="#D9A51C" />
+                  <Text style={styles.cardTitle}>Complete your meal</Text>
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.upsellRow}
+                >
+                  {upsells.map((item) => (
+                    <Pressable
+                      key={item.id}
+                      style={styles.upsellCard}
+                      onPress={() => openUpsellItem(item)}
+                    >
+                      <Image
+                        source={{
+                          uri: resolveMenuImageUrl(item, categories),
+                        }}
+                        style={styles.upsellImg}
+                      />
+                      <Text style={styles.upsellName} numberOfLines={2}>
+                        {item.name}
+                      </Text>
+                      <Text style={styles.upsellPrice}>+ Rs. {item.price}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            {renderBillBreakdown()}
+          </>
         )}
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Your Order ({items.length} items)</Text>
-          <View style={styles.itemsList}>
-            {items.map((item) => (
-              <View key={item.cart_id} style={styles.cartItemRow}>
-                <Image
-                  source={{
-                    uri: resolveMenuImageUrl(item.menu_item, categories),
-                  }}
-                  style={styles.cartItemImg}
+        {/* ── STEP: DELIVERY ── */}
+        {step === "delivery" && (
+          <>
+            <View style={styles.fulfillmentRow}>
+              <Pressable
+                style={[
+                  styles.fulfillmentBtn,
+                  orderType === "delivery" && styles.fulfillmentActive,
+                ]}
+                onPress={() => setOrderType("delivery")}
+              >
+                <Bike
+                  size={16}
+                  color={orderType === "delivery" ? "#FFFFFF" : "#3A2018"}
                 />
-                <View style={styles.cartItemInfo}>
-                  <Text style={styles.cartItemName}>{item.menu_item.name}</Text>
-                  {item.selected_modifiers.length > 0 && (
-                    <Text style={styles.cartItemModifiers}>
-                      +{" "}
-                      {item.selected_modifiers
-                        .map((m) => m.modifier_name)
-                        .join(", ")}
-                    </Text>
-                  )}
-                  {item.notes ? (
-                    <Text style={styles.cartItemNotes}>&quot;{item.notes}&quot;</Text>
+                <Text
+                  style={[
+                    styles.fulfillmentText,
+                    orderType === "delivery" && styles.fulfillmentTextActive,
+                  ]}
+                >
+                  Delivery
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.fulfillmentBtn,
+                  orderType === "pickup" && styles.fulfillmentActive,
+                ]}
+                onPress={() => setOrderType("pickup")}
+              >
+                <Store
+                  size={16}
+                  color={orderType === "pickup" ? "#FFFFFF" : "#3A2018"}
+                />
+                <Text
+                  style={[
+                    styles.fulfillmentText,
+                    orderType === "pickup" && styles.fulfillmentTextActive,
+                  ]}
+                >
+                  Pickup
+                </Text>
+              </Pressable>
+            </View>
+
+            {orderType === "delivery" ? (
+              <View style={styles.card}>
+                <View style={styles.cardHeader}>
+                  <View style={styles.cardHeaderLeft}>
+                    <MapPin size={16} color="#3A2018" />
+                    <Text style={styles.cardTitle}>Delivery Address</Text>
+                  </View>
+                  {selectedAddress && !showAddressForm ? (
+                    <Pressable onPress={() => setShowAddressForm(true)}>
+                      <Text style={styles.editLink}>Change</Text>
+                    </Pressable>
                   ) : null}
-                  <Text style={styles.cartItemPrice}>Rs. {item.item_total}</Text>
                 </View>
-                <View style={styles.qtyControl}>
-                  <Pressable
-                    style={styles.qtyBtn}
-                    onPress={() =>
-                      updateQuantity(item.cart_id, item.quantity - 1)
-                    }
-                  >
-                    {item.quantity === 1 ? (
-                      <Trash2 size={13} color="#D9362B" />
-                    ) : (
-                      <Minus size={13} color="#3A2018" />
-                    )}
-                  </Pressable>
-                  <Text style={styles.qtyNumber}>{item.quantity}</Text>
-                  <Pressable
-                    style={styles.qtyBtn}
-                    onPress={() =>
-                      updateQuantity(item.cart_id, item.quantity + 1)
-                    }
-                  >
-                    <Plus size={13} color="#3A2018" />
-                  </Pressable>
+
+                {selectedAddress && !showAddressForm ? (
+                  <>
+                    <Text style={styles.addressLabel}>
+                      {selectedAddress.label}
+                    </Text>
+                    <Text style={styles.addressDetail}>
+                      {selectedAddress.address_line_1}, {selectedAddress.city}
+                    </Text>
+                    {addresses.length > 1 ? (
+                      <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.savedAddrRow}
+                      >
+                        {addresses.map((addr) => (
+                          <Pressable
+                            key={addr.id}
+                            style={[
+                              styles.savedAddrChip,
+                              selectedAddress?.id === addr.id &&
+                                styles.savedAddrChipActive,
+                            ]}
+                            onPress={() => setSelectedAddress(addr)}
+                          >
+                            <Text
+                              style={[
+                                styles.savedAddrChipText,
+                                selectedAddress?.id === addr.id &&
+                                  styles.savedAddrChipTextActive,
+                              ]}
+                            >
+                              {addr.label}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </ScrollView>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <Text style={styles.sectionHint}>
+                      {customer
+                        ? "Enter where we should deliver this order."
+                        : "Order as guest — no account required."}
+                    </Text>
+                    <Pressable
+                      style={styles.locationBtn}
+                      onPress={() => void useDeviceLocation()}
+                      disabled={locating}
+                    >
+                      {locating ? (
+                        <ActivityIndicator color="#3A2018" />
+                      ) : (
+                        <Navigation size={16} color="#3A2018" />
+                      )}
+                      <Text style={styles.locationBtnText}>
+                        {locating
+                          ? "Getting location…"
+                          : "Use my current location"}
+                      </Text>
+                    </Pressable>
+                    {!customer ? (
+                      <>
+                        <TextInput
+                          placeholder="Your name"
+                          placeholderTextColor="#806D63"
+                          value={guestName}
+                          onChangeText={setGuestName}
+                          style={styles.addrInput}
+                        />
+                        <TextInput
+                          placeholder="Phone 03xxxxxxxxx"
+                          placeholderTextColor="#806D63"
+                          value={guestPhone}
+                          onChangeText={(t) =>
+                            setGuestPhone(normalizePkMobile(t))
+                          }
+                          keyboardType="phone-pad"
+                          maxLength={11}
+                          style={[
+                            styles.addrInput,
+                            guestPhone.length > 0 &&
+                              !isValidPkMobile(guestPhone) &&
+                              styles.addrInputError,
+                          ]}
+                        />
+                        {guestPhone.length > 0 &&
+                        !isValidPkMobile(guestPhone) ? (
+                          <Text style={styles.fieldError}>
+                            Use format 03######### (11 digits)
+                          </Text>
+                        ) : null}
+                      </>
+                    ) : null}
+                    <TextInput
+                      placeholder="Street address / landmark"
+                      placeholderTextColor="#806D63"
+                      value={guestStreet}
+                      onChangeText={setGuestStreet}
+                      style={styles.addrInput}
+                    />
+                    <TextInput
+                      placeholder="City"
+                      placeholderTextColor="#806D63"
+                      value={guestCity}
+                      onChangeText={setGuestCity}
+                      style={styles.addrInput}
+                    />
+                    {guestLat != null && guestLng != null ? (
+                      <Text style={styles.coordsNote}>
+                        Pin: {guestLat.toFixed(5)}, {guestLng.toFixed(5)}
+                      </Text>
+                    ) : null}
+                    {selectedAddress ? (
+                      <Pressable onPress={() => setShowAddressForm(false)}>
+                        <Text style={styles.editLink}>
+                          Use saved address instead
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </>
+                )}
+                <Text style={styles.deliveryEstimate}>
+                  Estimated arrival: ~{etaMins} minutes
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.card}>
+                <View style={styles.cardHeaderLeft}>
+                  <Store size={16} color="#3A2018" />
+                  <Text style={styles.cardTitle}>Pickup at lounge</Text>
+                </View>
+                <Text style={styles.addressDetail}>
+                  {restaurant?.address ||
+                    "Main D Ground Near Baba Tikka, Faisalabad"}
+                </Text>
+                <Text style={styles.deliveryEstimate}>
+                  Ready in ~{Math.max(15, Math.round(etaMins * 0.6))} minutes
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.card}>
+              <View style={styles.cardHeaderLeft}>
+                <MessageSquare size={14} color="#3A2018" />
+                <Text style={styles.cardTitle}>Kitchen notes</Text>
+              </View>
+              <TextInput
+                placeholder="e.g. Extra spicy, no onions, ring doorbell…"
+                placeholderTextColor="#806D63"
+                value={kitchenNotes}
+                onChangeText={setKitchenNotes}
+                style={styles.notesInput}
+                multiline
+              />
+            </View>
+
+            {orderType === "delivery" && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Rider tip (cash)</Text>
+                <View style={styles.tipRow}>
+                  {TIP_PRESETS.map((n) => (
+                    <Pressable
+                      key={n}
+                      style={[
+                        styles.tipChip,
+                        riderTip === n && styles.tipChipActive,
+                      ]}
+                      onPress={() => setRiderTip(n)}
+                    >
+                      <Text
+                        style={[
+                          styles.tipChipText,
+                          riderTip === n && styles.tipChipTextActive,
+                        ]}
+                      >
+                        {n === 0 ? "None" : `Rs. ${n}`}
+                      </Text>
+                    </Pressable>
+                  ))}
                 </View>
               </View>
-            ))}
-          </View>
-        </View>
+            )}
 
-        {upsells.length > 0 && (
-          <View style={styles.card}>
-            <View style={styles.cardHeaderLeft}>
-              <Sparkles size={14} color="#D9A51C" />
-              <Text style={styles.cardTitle}>Complete your meal</Text>
-            </View>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.upsellRow}
-            >
-              {upsells.map((item) => (
-                <Pressable
-                  key={item.id}
-                  style={styles.upsellCard}
-                  onPress={() => addItem(item, [], 1)}
-                >
-                  <Image
-                    source={{ uri: resolveMenuImageUrl(item, categories) }}
-                    style={styles.upsellImg}
-                  />
-                  <Text style={styles.upsellName} numberOfLines={2}>
-                    {item.name}
-                  </Text>
-                  <Text style={styles.upsellPrice}>+ Rs. {item.price}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
+            {renderBillBreakdown()}
+          </>
         )}
 
-        <View style={styles.card}>
-          <View style={styles.cardHeaderLeft}>
-            <MessageSquare size={14} color="#3A2018" />
-            <Text style={styles.cardTitle}>Kitchen notes</Text>
-          </View>
-          <TextInput
-            placeholder="e.g. Extra spicy, no onions, ring doorbell…"
-            placeholderTextColor="#806D63"
-            value={kitchenNotes}
-            onChangeText={setKitchenNotes}
-            style={styles.notesInput}
-            multiline
-          />
-        </View>
-
-        {orderType === "delivery" && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Rider tip (cash)</Text>
-            <View style={styles.tipRow}>
-              {TIP_PRESETS.map((n) => (
-                <Pressable
-                  key={n}
-                  style={[styles.tipChip, riderTip === n && styles.tipChipActive]}
-                  onPress={() => setRiderTip(n)}
-                >
-                  <Text
-                    style={[
-                      styles.tipChipText,
-                      riderTip === n && styles.tipChipTextActive,
-                    ]}
-                  >
-                    {n === 0 ? "None" : `Rs. ${n}`}
-                  </Text>
-                </Pressable>
-              ))}
+        {/* ── STEP: PAYMENT ── */}
+        {step === "payment" && (
+          <>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Payment Method</Text>
+              <Text style={styles.sectionHint}>
+                Choose how you want to pay for this order
+              </Text>
+              <View style={styles.paymentOptions}>
+                {PAYMENT_OPTIONS.map(({ id, label, hint, Icon }) => {
+                  const active = paymentMethod === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      style={[
+                        styles.payOption,
+                        active && styles.payOptionActive,
+                      ]}
+                      onPress={() => setPaymentMethod(id)}
+                    >
+                      <View
+                        style={[
+                          styles.payIconWrap,
+                          active && styles.payIconWrapActive,
+                        ]}
+                      >
+                        <Icon
+                          size={18}
+                          color={active ? "#FFFFFF" : "#3A2018"}
+                        />
+                      </View>
+                      <View style={styles.payCopy}>
+                        <Text style={styles.payOptionText}>{label}</Text>
+                        <Text style={styles.payOptionHint}>{hint}</Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.payRadio,
+                          active && styles.payRadioActive,
+                        ]}
+                      >
+                        {active ? <View style={styles.payRadioDot} /> : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
-          </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Voucher / Promo Code</Text>
+              <View style={styles.voucherRow}>
+                <TextInput
+                  placeholder="Enter promo code"
+                  placeholderTextColor="#806D63"
+                  value={voucherCode}
+                  onChangeText={setVoucherCode}
+                  autoCapitalize="characters"
+                  style={styles.voucherInput}
+                />
+                <Pressable style={styles.applyBtn} onPress={handleApplyVoucher}>
+                  <Text style={styles.applyBtnText}>Apply</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {renderBillBreakdown()}
+          </>
         )}
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Voucher / Promo Code</Text>
-          <View style={styles.voucherRow}>
-            <TextInput
-              placeholder="Enter promo code"
-              placeholderTextColor="#806D63"
-              value={voucherCode}
-              onChangeText={setVoucherCode}
-              autoCapitalize="characters"
-              style={styles.voucherInput}
-            />
-            <Pressable style={styles.applyBtn} onPress={handleApplyVoucher}>
-              <Text style={styles.applyBtnText}>Apply</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Payment Method</Text>
-          <View style={styles.paymentOptions}>
-            {(
-              [
-                ["cod", "Cash on Delivery", Banknote],
-                ["jazzcash", "JazzCash Mobile", Smartphone],
-                ["easypaisa", "EasyPaisa Wallet", Smartphone],
-                ["stripe", "Debit / Credit Card", CreditCard],
-              ] as const
-            ).map(([method, label, Icon]) => (
+        {/* ── STEP: REVIEW ── */}
+        {step === "review" && (
+          <>
+            <View style={styles.card}>
               <Pressable
-                key={method}
-                style={[
-                  styles.payOption,
-                  paymentMethod === method && styles.payOptionActive,
-                ]}
-                onPress={() => setPaymentMethod(method)}
+                style={styles.orderToggle}
+                onPress={() => setOrderExpanded((v) => !v)}
               >
-                <Icon size={16} color="#3A2018" />
-                <Text style={styles.payOptionText}>{label}</Text>
+                <View>
+                  <Text style={styles.cardTitle}>
+                    Your Order ({items.length} items)
+                  </Text>
+                  <Text style={styles.sectionHint}>
+                    Tap to {orderExpanded ? "collapse" : "edit quantities"}
+                  </Text>
+                </View>
+                {orderExpanded ? (
+                  <ChevronUp size={18} color="#3A2018" />
+                ) : (
+                  <ChevronDown size={18} color="#3A2018" />
+                )}
               </Pressable>
-            ))}
-          </View>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Bill Breakdown</Text>
-          <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Subtotal</Text>
-            <Text style={styles.billValue}>Rs. {subtotal}</Text>
-          </View>
-          <View style={styles.billRow}>
-            <Text style={styles.billLabel}>
-              {orderType === "pickup" ? "Pickup" : "Delivery fee"}
-            </Text>
-            <Text style={styles.billValue}>
-              {deliveryFee === 0 ? "Free" : `Rs. ${deliveryFee}`}
-            </Text>
-          </View>
-          <View style={styles.billRow}>
-            <Text style={styles.billLabel}>Sales tax ({taxPct}%)</Text>
-            <Text style={styles.billValue}>Rs. {tax}</Text>
-          </View>
-          {tip > 0 && (
-            <View style={styles.billRow}>
-              <Text style={styles.billLabel}>Rider tip</Text>
-              <Text style={styles.billValue}>Rs. {tip}</Text>
+              {orderExpanded ? (
+                <>
+                  {renderOrderEditor(true)}
+                  <Pressable
+                    style={styles.editOrderLink}
+                    onPress={() => setStep("cart")}
+                  >
+                    <Text style={styles.editLink}>Edit full cart</Text>
+                    <ChevronRight size={14} color="#D9A51C" />
+                  </Pressable>
+                </>
+              ) : (
+                <View style={styles.collapsedOrder}>
+                  {items.slice(0, 3).map((item) => (
+                    <Text key={item.cart_id} style={styles.collapsedLine}>
+                      {item.quantity}× {item.menu_item.name}
+                    </Text>
+                  ))}
+                  {items.length > 3 ? (
+                    <Text style={styles.collapsedLine}>
+                      +{items.length - 3} more
+                    </Text>
+                  ) : null}
+                </View>
+              )}
             </View>
-          )}
-          {belowMin ? (
-            <Text style={styles.minOrderHint}>
-              Minimum order Rs. {minOrder} (Rs. {minOrder - subtotal} more needed)
-            </Text>
-          ) : null}
-          <View style={styles.totalRow}>
-            <Text style={styles.totalLabel}>Total Payable</Text>
-            <Text style={styles.totalValue}>Rs. {grandTotal}</Text>
-          </View>
-          {tip > 0 && (
-            <Text style={styles.tipNote}>
-              Tip Rs. {tip} is stored on the order · food Rs. {foodTotal}
-            </Text>
-          )}
-        </View>
 
-        <View style={styles.securityRow}>
-          <ShieldCheck size={14} color="#4D8A35" />
-          <Text style={styles.securityText}>
-            Cart saved on this device · kitchen gets live updates
-          </Text>
-        </View>
+            <View style={styles.card}>
+              <View style={styles.summaryRow}>
+                <Text style={styles.billLabel}>Fulfillment</Text>
+                <Pressable onPress={() => setStep("delivery")}>
+                  <Text style={styles.summaryValueLink}>
+                    {orderType === "delivery" ? "Delivery" : "Pickup"} · Change
+                  </Text>
+                </Pressable>
+              </View>
+              {orderType === "delivery" && selectedAddress ? (
+                <Text style={styles.addressDetail}>
+                  {selectedAddress.label}: {selectedAddress.address_line_1}
+                </Text>
+              ) : null}
+              <View style={[styles.summaryRow, { marginTop: 10 }]}>
+                <Text style={styles.billLabel}>Payment</Text>
+                <Pressable onPress={() => setStep("payment")}>
+                  <Text style={styles.summaryValueLink}>
+                    {paymentMethod === "cod"
+                      ? "Cash on Delivery"
+                      : "JazzCash Mobile"}{" "}
+                    · Change
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {renderBillBreakdown()}
+
+            <View style={styles.securityRow}>
+              <ShieldCheck size={14} color="#4D8A35" />
+              <Text style={styles.securityText}>
+                Cart saved on this device · kitchen gets live updates
+              </Text>
+            </View>
+          </>
+        )}
       </ScrollView>
 
-      <View style={styles.bottomBar}>
-        <View>
-          <Text style={styles.bottomTotalLabel}>Total Amount</Text>
-          <Text style={styles.bottomTotalValue}>Rs. {grandTotal}</Text>
-        </View>
-        <Pressable
-          style={[
-            styles.placeOrderBtn,
-            placeDisabled && styles.placeOrderBtnDisabled,
-          ]}
-          onPress={handlePlaceOrder}
-          disabled={placeDisabled}
-        >
-          {isPlacing ? (
-            <ActivityIndicator color="#FFFFFF" />
+      <View
+        style={[styles.bottomBarWrap, { marginBottom: tabClearance }]}
+      >
+        <View style={styles.bottomBar}>
+          <View style={styles.bottomTotalBlock}>
+            <Text style={styles.bottomTotalLabel}>Total Amount</Text>
+            <Text style={styles.bottomTotalValue}>Rs. {grandTotal}</Text>
+          </View>
+          {step === "review" ? (
+            <Pressable
+              style={[
+                styles.continueBtn,
+                placeDisabled && styles.continueBtnDisabled,
+              ]}
+              onPress={handlePlaceOrder}
+              disabled={placeDisabled}
+            >
+              {isPlacing ? (
+                <ActivityIndicator color={placeDisabled ? "#FFFCF7" : "#3A2018"} />
+              ) : (
+                <>
+                  <Text
+                    style={[
+                      styles.continueBtnText,
+                      placeDisabled && styles.continueBtnTextDisabled,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {storeClosed
+                      ? "Store Closed"
+                      : belowMin
+                        ? `Min Rs. ${minOrder}`
+                        : orderType === "pickup"
+                          ? "Place Pickup"
+                          : "Place Order"}
+                  </Text>
+                  {!storeClosed && !belowMin ? (
+                    <ChevronRight size={18} color="#3A2018" strokeWidth={3} />
+                  ) : null}
+                </>
+              )}
+            </Pressable>
           ) : (
-            <>
-              <Text style={styles.placeOrderBtnText}>
-                {storeClosed
-                  ? "Store Closed"
-                  : belowMin
-                    ? `Min Rs. ${minOrder}`
-                    : orderType === "pickup"
-                      ? "Place Pickup Order"
-                      : "Place Order Now"}
+            <Pressable
+              style={[
+                styles.continueBtn,
+                step === "cart" && belowMin && styles.continueBtnDisabled,
+                step === "delivery" &&
+                  !canContinueFromDelivery() &&
+                  styles.continueBtnDisabled,
+              ]}
+              onPress={() => void goNext()}
+              disabled={step === "cart" && belowMin}
+            >
+              <Text
+                style={[
+                  styles.continueBtnText,
+                  ((step === "cart" && belowMin) ||
+                    (step === "delivery" && !canContinueFromDelivery())) &&
+                    styles.continueBtnTextDisabled,
+                ]}
+                numberOfLines={1}
+              >
+                {step === "cart"
+                  ? "Continue"
+                  : step === "delivery"
+                    ? "Continue"
+                    : "Review"}
               </Text>
-              {!storeClosed && !belowMin ? (
-                <ChevronRight size={18} color="#FFFFFF" strokeWidth={3} />
-              ) : null}
-            </>
+              <ChevronRight
+                size={18}
+                color={
+                  (step === "cart" && belowMin) ||
+                  (step === "delivery" && !canContinueFromDelivery())
+                    ? "#FFFCF7"
+                    : "#3A2018"
+                }
+                strokeWidth={3}
+              />
+            </Pressable>
           )}
-        </Pressable>
+        </View>
       </View>
+
+      <ItemCustomizeModal
+        item={customizingItem}
+        categories={categories ?? []}
+        onClose={closeCustomize}
+        onAdd={handleCustomizeSave}
+        initialModifiers={editInitial?.modifiers}
+        initialQuantity={editInitial?.quantity}
+        initialNotes={editInitial?.notes}
+        submitLabel={editingCartId ? "Update item" : undefined}
+      />
     </SafeAreaView>
   );
 }
@@ -538,17 +1203,64 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#FFFCF7" },
   header: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     borderBottomWidth: 1,
     borderBottomColor: "#E9DED5",
   },
-  headerTitle: { fontSize: 18, fontWeight: "900", color: "#3A2018" },
+  headerLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  backBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: "#F5EDE4",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerTitle: { fontSize: 17, fontWeight: "900", color: "#3A2018" },
+  headerSub: { fontSize: 10, fontWeight: "600", color: "#806D63", marginTop: 1 },
   clearText: { fontSize: 12, fontWeight: "700", color: "#D9362B" },
+  stepper: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  stepItem: { alignItems: "center", gap: 4, minWidth: 52 },
+  stepDot: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepDotActive: {
+    backgroundColor: "#3A2018",
+    borderColor: "#3A2018",
+  },
+  stepDotDone: {
+    backgroundColor: "#D9A51C",
+    borderColor: "#D9A51C",
+  },
+  stepDotText: { fontSize: 11, fontWeight: "800", color: "#806D63" },
+  stepDotTextOn: { color: "#FFFFFF" },
+  stepLabel: { fontSize: 9, fontWeight: "700", color: "#806D63" },
+  stepLabelOn: { color: "#3A2018" },
+  stepLine: {
+    flex: 1,
+    height: 2,
+    backgroundColor: "#E9DED5",
+    marginBottom: 14,
+    marginHorizontal: 2,
+  },
+  stepLineOn: { backgroundColor: "#D9A51C" },
   scroll: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 120, gap: 14 },
+  scrollContent: { padding: 16, gap: 14 },
   fulfillmentRow: { flexDirection: "row", gap: 10 },
   fulfillmentBtn: {
     flex: 1,
@@ -593,6 +1305,12 @@ const styles = StyleSheet.create({
     color: "#2B1A15",
     marginBottom: 0,
   },
+  sectionHint: {
+    fontSize: 11,
+    color: "#806D63",
+    marginTop: 2,
+    marginBottom: 8,
+  },
   editLink: { fontSize: 11, fontWeight: "700", color: "#D9A51C" },
   addressLabel: { fontSize: 13, fontWeight: "700", color: "#2B1A15" },
   addressDetail: { fontSize: 11, color: "#806D63", marginTop: 2 },
@@ -601,6 +1319,74 @@ const styles = StyleSheet.create({
     color: "#D9A51C",
     fontWeight: "700",
     marginTop: 6,
+  },
+  locationBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    borderRadius: 14,
+    paddingVertical: 11,
+    marginBottom: 10,
+  },
+  locationBtnText: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  addrInput: {
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: "#2B1A15",
+    fontSize: 12,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  addrInputError: {
+    borderColor: "#D9362B",
+    marginBottom: 4,
+  },
+  fieldError: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#D9362B",
+    marginBottom: 8,
+    marginTop: -2,
+  },
+  coordsNote: {
+    fontSize: 10,
+    color: "#806D63",
+    marginBottom: 6,
+  },
+  savedAddrRow: {
+    gap: 8,
+    marginTop: 10,
+  },
+  savedAddrChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+  },
+  savedAddrChipActive: {
+    backgroundColor: "#3A2018",
+    borderColor: "#3A2018",
+  },
+  savedAddrChipText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#806D63",
+  },
+  savedAddrChipTextActive: {
+    color: "#FFFFFF",
   },
   itemsList: { gap: 12, marginTop: 6 },
   cartItemRow: {
@@ -611,7 +1397,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#E9DED5",
   },
+  cartItemMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
   cartItemImg: { width: 56, height: 56, borderRadius: 14 },
+  cartItemImgCompact: { width: 48, height: 48, borderRadius: 12 },
   cartItemInfo: { flex: 1 },
   cartItemName: { fontSize: 13, fontWeight: "800", color: "#2B1A15" },
   cartItemModifiers: { fontSize: 10, color: "#806D63", marginTop: 2 },
@@ -620,6 +1413,12 @@ const styles = StyleSheet.create({
     color: "#D9A51C",
     fontStyle: "italic",
     marginTop: 2,
+  },
+  cartItemEditHint: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#D9A51C",
+    marginTop: 3,
   },
   cartItemPrice: {
     fontSize: 12,
@@ -691,46 +1490,143 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   applyBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 12 },
-  paymentOptions: { gap: 8, marginTop: 4 },
+  paymentOptions: { gap: 10, marginTop: 4 },
   payOption: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 12,
     backgroundColor: "#F5EDE4",
     padding: 12,
-    borderRadius: 14,
-    borderWidth: 1,
+    borderRadius: 16,
+    borderWidth: 1.5,
     borderColor: "transparent",
   },
   payOptionActive: {
-    borderColor: "#D9A51C",
-    backgroundColor: "rgba(217, 165, 28, 0.1)",
+    borderColor: "#3A2018",
+    backgroundColor: "rgba(58, 32, 24, 0.06)",
   },
-  payOptionText: { fontSize: 12, fontWeight: "700", color: "#2B1A15" },
+  payIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  payIconWrapActive: { backgroundColor: "#3A2018" },
+  payCopy: { flex: 1, gap: 2 },
+  payOptionText: { fontSize: 13, fontWeight: "800", color: "#2B1A15" },
+  payOptionHint: { fontSize: 11, color: "#806D63" },
+  payRadio: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: "#C9B8AC",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  payRadioActive: { borderColor: "#3A2018" },
+  payRadioDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#3A2018",
+  },
+  orderToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 4,
+  },
+  editOrderLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    marginTop: 8,
+    alignSelf: "flex-start",
+  },
+  collapsedOrder: { gap: 4, marginTop: 6 },
+  collapsedLine: { fontSize: 12, color: "#806D63", fontWeight: "600" },
+  summaryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  summaryValueLink: { fontSize: 12, fontWeight: "700", color: "#D9A51C" },
+  billCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    overflow: "hidden",
+  },
+  billCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: "#F5EDE4",
+    borderBottomWidth: 1,
+    borderBottomColor: "#E9DED5",
+  },
+  billCardTitle: {
+    fontSize: 13,
+    fontWeight: "900",
+    color: "#3A2018",
+  },
+  billCardBadge: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#3A2018",
+    backgroundColor: "rgba(217, 165, 28, 0.2)",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    overflow: "hidden",
+  },
+  billBody: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 4,
+    gap: 8,
+  },
   billRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    marginBottom: 6,
+    alignItems: "center",
   },
-  billLabel: { fontSize: 11, color: "#806D63" },
-  billValue: { fontSize: 11, fontWeight: "700", color: "#2B1A15" },
+  billLabel: { fontSize: 12, color: "#806D63", fontWeight: "600" },
+  billValue: { fontSize: 12, fontWeight: "800", color: "#2B1A15" },
+  billValueFree: { color: "#4D8A35" },
   minOrderHint: {
     fontSize: 11,
     color: "#D9362B",
     fontWeight: "700",
-    marginTop: 4,
-    marginBottom: 4,
+    marginHorizontal: 14,
+    marginTop: 6,
   },
   totalRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    borderTopWidth: 1,
-    borderTopColor: "#E9DED5",
-    paddingTop: 8,
-    marginTop: 4,
+    alignItems: "center",
+    marginTop: 8,
+    marginHorizontal: 10,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    backgroundColor: "#3A2018",
+    borderRadius: 16,
   },
-  totalLabel: { fontSize: 14, fontWeight: "900", color: "#2B1A15" },
-  totalValue: { fontSize: 15, fontWeight: "900", color: "#3A2018" },
+  totalLabel: { fontSize: 13, fontWeight: "900", color: "#FFFFFF" },
+  totalHint: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "rgba(255,252,247,0.65)",
+    marginTop: 2,
+  },
+  totalValue: { fontSize: 18, fontWeight: "900", color: "#D9A51C" },
   tipNote: { fontSize: 10, color: "#806D63", marginTop: 6 },
   securityRow: {
     flexDirection: "row",
@@ -740,36 +1636,66 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   securityText: { fontSize: 11, color: "#806D63" },
+  bottomBarWrap: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    backgroundColor: "#FFFCF7",
+  },
   bottomBar: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: "#FFFFFF",
-    borderTopWidth: 1,
-    borderTopColor: "#E9DED5",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    paddingBottom: 85,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 12,
+    backgroundColor: "#3A2018",
+    borderRadius: 22,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: "rgba(217, 165, 28, 0.28)",
+    shadowColor: "#3A2018",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 18,
+    elevation: 14,
   },
-  bottomTotalLabel: { fontSize: 10, color: "#806D63", fontWeight: "600" },
-  bottomTotalValue: { fontSize: 17, fontWeight: "900", color: "#3A2018" },
-  placeOrderBtn: {
+  bottomTotalBlock: {
+    flexShrink: 1,
+    paddingRight: 4,
+  },
+  bottomTotalLabel: {
+    fontSize: 10,
+    color: "rgba(255,252,247,0.7)",
+    fontWeight: "700",
+    letterSpacing: 0.2,
+  },
+  bottomTotalValue: {
+    fontSize: 18,
+    fontWeight: "900",
+    color: "#FFFFFF",
+    marginTop: 1,
+  },
+  continueBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    backgroundColor: "#3A2018",
-    paddingHorizontal: 20,
+    gap: 4,
+    backgroundColor: "#D9A51C",
+    paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 16,
-    minWidth: 140,
+    borderRadius: 14,
+    minWidth: 120,
     justifyContent: "center",
   },
-  placeOrderBtnDisabled: { backgroundColor: "#806D63" },
-  placeOrderBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 13 },
+  continueBtnDisabled: {
+    backgroundColor: "rgba(255,252,247,0.22)",
+  },
+  continueBtnText: {
+    color: "#3A2018",
+    fontWeight: "900",
+    fontSize: 13,
+  },
+  continueBtnTextDisabled: {
+    color: "#FFFCF7",
+  },
   emptyContainer: {
     flex: 1,
     backgroundColor: "#FFFCF7",

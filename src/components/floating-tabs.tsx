@@ -160,6 +160,7 @@ const TabButton = React.forwardRef<View, TabButtonProps>(function TabButton(
   const ctx = React.useContext(TabBarContext);
   const progress = useSharedValue(isFocused ? 1 : 0);
   const press = useSharedValue(0);
+  const hover = useSharedValue(0);
 
   useEffect(() => {
     progress.value = withSpring(isFocused ? 1 : 0, SPRING);
@@ -178,50 +179,93 @@ const TabButton = React.forwardRef<View, TabButtonProps>(function TabButton(
     [ctx, index, isFocused]
   );
 
+  const highlightStyle = useAnimatedStyle(() => {
+    const strength = Math.max(press.value, hover.value * 0.72);
+    return {
+      opacity: strength * (isFocused ? 0.55 : 1),
+      transform: [{ scale: 0.88 + strength * 0.12 }],
+      backgroundColor: interpolateColor(
+        strength,
+        [0, 1],
+        ['rgba(217, 165, 28, 0)', 'rgba(217, 165, 28, 0.22)']
+      ),
+    };
+  });
+
+  const contentStyle = useAnimatedStyle(() => {
+    const strength = Math.max(press.value, hover.value * 0.55);
+    return {
+      transform: [
+        { scale: 1 - strength * 0.07 },
+        { translateY: interpolate(progress.value, [0, 1], [1.5, 0]) },
+      ],
+    };
+  });
+
   const iconStyle = useAnimatedStyle(() => ({
     transform: [
-      { scale: 0.9 + progress.value * 0.16 - press.value * 0.05 },
-      { translateY: interpolate(progress.value, [0, 1], [1.5, 0]) },
+      { scale: 0.9 + progress.value * 0.16 + press.value * 0.04 },
     ],
   }));
 
-  const labelStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(progress.value, [0, 1], ['#8A766C', '#3A2018']),
-    opacity: 0.65 + progress.value * 0.35,
-    transform: [{ scale: 0.96 + progress.value * 0.04 }],
-  }));
+  const labelStyle = useAnimatedStyle(() => {
+    const strength = Math.max(press.value, hover.value * 0.6);
+    return {
+      color: interpolateColor(
+        Math.max(progress.value, strength * 0.85),
+        [0, 1],
+        ['#8A766C', '#3A2018']
+      ),
+      opacity: 0.65 + progress.value * 0.35 + strength * 0.2,
+      transform: [{ scale: 0.96 + progress.value * 0.04 + strength * 0.02 }],
+    };
+  });
 
   return (
     <Pressable
       ref={ref}
       {...props}
       onLayout={onLayout}
+      onHoverIn={() => {
+        hover.value = withTiming(1, { duration: 140 });
+      }}
+      onHoverOut={() => {
+        hover.value = withTiming(0, { duration: 180 });
+      }}
       onPressIn={() => {
-        press.value = withTiming(1, { duration: 90 });
+        press.value = withTiming(1, { duration: 80 });
       }}
       onPressOut={() => {
-        press.value = withTiming(0, { duration: 160 });
+        press.value = withTiming(0, { duration: 180 });
       }}
       accessibilityRole="tab"
       accessibilityState={{ selected: !!isFocused }}
       style={styles.tabButton}
     >
-      <Animated.View style={[styles.iconContainer, iconStyle]}>
-        <Icon
-          size={21}
-          color={isFocused ? '#3A2018' : '#8A766C'}
-          strokeWidth={isFocused ? 2.7 : 2}
-        />
-        {badge !== undefined && (
-          <View style={styles.badge}>
-            <Animated.Text style={styles.badgeText}>
-              {badge > 99 ? '99+' : badge}
-            </Animated.Text>
-          </View>
-        )}
-        {dot && <View style={styles.dot} />}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.tabHighlight, highlightStyle]}
+      />
+      <Animated.View style={[styles.tabContent, contentStyle]}>
+        <Animated.View style={[styles.iconContainer, iconStyle]}>
+          <Icon
+            size={21}
+            color={isFocused ? '#3A2018' : '#8A766C'}
+            strokeWidth={isFocused ? 2.7 : 2}
+          />
+          {badge !== undefined && (
+            <View style={styles.badge}>
+              <Animated.Text style={styles.badgeText}>
+                {badge > 99 ? '99+' : badge}
+              </Animated.Text>
+            </View>
+          )}
+          {dot && <View style={styles.dot} />}
+        </Animated.View>
+        <Animated.Text style={[styles.tabLabel, labelStyle]}>
+          {label}
+        </Animated.Text>
       </Animated.View>
-      <Animated.Text style={[styles.tabLabel, labelStyle]}>{label}</Animated.Text>
     </Pressable>
   );
 });
@@ -347,8 +391,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 9,
     borderRadius: 22,
-    gap: 3,
     zIndex: 1,
+    overflow: 'hidden',
+  },
+  tabHighlight: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: 'rgba(217, 165, 28, 0.28)',
+  },
+  tabContent: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
   },
   iconContainer: {
     position: 'relative',

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Linking,
   ActivityIndicator,
+  type GestureResponderEvent,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -34,7 +35,13 @@ import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { QuickCallFab } from "@/components/QuickCallFab";
 import { HomeSearch, HomeSearchButton } from "@/components/HomeSearch";
-import { MenuItem } from "@/types";
+import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
+import {
+  AddToCartFlyOverlay,
+  measureCenter,
+  type CartFly,
+} from "@/components/AddToCartFly";
+import { CartItemModifier, MenuItem } from "@/types";
 
 const logo = require("../../assets/images/logo.jpg");
 
@@ -42,6 +49,10 @@ export default function HomeScreen() {
   const router = useRouter();
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
+  const [flights, setFlights] = useState<CartFly[]>([]);
+  const headerCartRef = useRef<View>(null);
+  const floatingCartRef = useRef<View>(null);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const addItem = useCartStore((s) => s.addItem);
   const itemCount = useCartStore((s) => s.getItemCount());
@@ -57,6 +68,7 @@ export default function HomeScreen() {
   const isLoading = useMenuStore((s) => s.isLoading);
   const error = useMenuStore((s) => s.error);
   const fetchMenu = useMenuStore((s) => s.fetchMenu);
+  const setPendingCategoryId = useMenuStore((s) => s.setPendingCategoryId);
 
   const customer = useAuthStore((s) => s.customer);
   const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
@@ -86,13 +98,82 @@ export default function HomeScreen() {
         )
       : [];
 
-  const handleQuickAdd = (item: MenuItem) => {
+  const resolveCartTarget = useCallback(async () => {
+    const floating = await measureCenter(floatingCartRef);
+    if (floating) return floating;
+    return measureCenter(headerCartRef);
+  }, []);
+
+  const launchFly = useCallback(
+    async (item: MenuItem, fromX: number, fromY: number) => {
+      const target = await resolveCartTarget();
+      if (!target) return;
+      const id = `${item.id}-${Date.now()}`;
+      setFlights((prev) => [
+        ...prev,
+        {
+          id,
+          imageUri: resolveMenuImageUrl(item, categories ?? []),
+          fromX,
+          fromY,
+          toX: target.x,
+          toY: target.y,
+        },
+      ]);
+    },
+    [categories, resolveCartTarget]
+  );
+
+  const handleQuickAdd = (
+    item: MenuItem,
+    event?: GestureResponderEvent
+  ) => {
+    const { pageX, pageY } = event?.nativeEvent ?? {};
     addItem(item, [], 1);
+    if (typeof pageX === "number" && typeof pageY === "number") {
+      void launchFly(item, pageX, pageY);
+    }
+  };
+
+  const handleOpenCustomize = (item: MenuItem) => {
+    // Prefer catalog row so Size / Flavor / Pieces modifiers are attached
+    const full = (menuItems ?? []).find((i) => i.id === item.id) ?? item;
+    setCustomizingItem(full);
+  };
+
+  const handleCustomizeAdd = (
+    item: MenuItem,
+    modifiers: CartItemModifier[],
+    quantity: number,
+    notes: string
+  ) => {
+    addItem(item, modifiers, quantity, notes);
+    setCustomizingItem(null);
+    void (async () => {
+      const target = await resolveCartTarget();
+      if (!target) return;
+      setFlights((prev) => [
+        ...prev,
+        {
+          id: `${item.id}-${Date.now()}`,
+          imageUri: resolveMenuImageUrl(item, categories ?? []),
+          fromX: target.x,
+          fromY: target.y + 120,
+          toX: target.x,
+          toY: target.y,
+        },
+      ]);
+    })();
   };
 
   const closeSearch = () => {
     setSearchOpen(false);
     setSearch("");
+  };
+
+  const handleSearchSelect = (item: MenuItem) => {
+    closeSearch();
+    setCustomizingItem(item);
   };
 
   const showMenuStatus =
@@ -124,17 +205,19 @@ export default function HomeScreen() {
 
         <View style={styles.headerActions}>
           <HomeSearchButton onPress={() => setSearchOpen(true)} />
-          <Pressable
-            style={styles.cartIconButton}
-            onPress={() => router.push("/cart")}
-          >
-            <ShoppingBag size={20} color="#3A2018" />
-            {itemCount > 0 && (
-              <View style={styles.headerCartBadge}>
-                <Text style={styles.headerCartBadgeText}>{itemCount}</Text>
-              </View>
-            )}
-          </Pressable>
+          <View ref={headerCartRef} collapsable={false}>
+            <Pressable
+              style={styles.cartIconButton}
+              onPress={() => router.push("/cart")}
+            >
+              <ShoppingBag size={20} color="#3A2018" />
+              {itemCount > 0 && (
+                <View style={styles.headerCartBadge}>
+                  <Text style={styles.headerCartBadgeText}>{itemCount}</Text>
+                </View>
+              )}
+            </Pressable>
+          </View>
         </View>
       </View>
 
@@ -213,7 +296,10 @@ export default function HomeScreen() {
             <Pressable
               key={cat.id}
               style={styles.categoryCard}
-              onPress={() => router.push("/menu")}
+              onPress={() => {
+                setPendingCategoryId(cat.id);
+                router.push("/menu");
+              }}
             >
               <Image
                 source={{ uri: resolveCategoryImageUrl(cat) }}
@@ -266,7 +352,11 @@ export default function HomeScreen() {
               contentContainerStyle={styles.featuredRow}
             >
               {favoriteItems.map((item) => (
-                <View key={item.id} style={styles.featuredCard}>
+                <Pressable
+                  key={item.id}
+                  style={styles.featuredCard}
+                  onPress={() => handleOpenCustomize(item)}
+                >
                   <View style={styles.featuredImageContainer}>
                     <Image
                       source={{
@@ -286,13 +376,13 @@ export default function HomeScreen() {
                       <Text style={styles.priceText}>Rs. {item.price}</Text>
                       <Pressable
                         style={styles.addSmallButton}
-                        onPress={() => handleQuickAdd(item)}
+                        onPress={(e) => handleQuickAdd(item, e)}
                       >
                         <Plus size={16} color="#FFFFFF" strokeWidth={3} />
                       </Pressable>
                     </View>
                   </View>
-                </View>
+                </Pressable>
               ))}
             </ScrollView>
           </>
@@ -312,7 +402,11 @@ export default function HomeScreen() {
           contentContainerStyle={styles.featuredRow}
         >
           {featuredItems.map((item) => (
-            <View key={item.id} style={styles.featuredCard}>
+            <Pressable
+              key={item.id}
+              style={styles.featuredCard}
+              onPress={() => handleOpenCustomize(item)}
+            >
               <View style={styles.featuredImageContainer}>
                 <Image
                   source={{ uri: resolveMenuImageUrl(item, categories ?? []) }}
@@ -336,13 +430,13 @@ export default function HomeScreen() {
                   <Text style={styles.priceText}>Rs. {item.price}</Text>
                   <Pressable
                     style={styles.addSmallButton}
-                    onPress={() => handleQuickAdd(item)}
+                    onPress={(e) => handleQuickAdd(item, e)}
                   >
                     <Plus size={16} color="#FFFFFF" strokeWidth={3} />
                   </Pressable>
                 </View>
               </View>
-            </View>
+            </Pressable>
           ))}
         </ScrollView>
 
@@ -353,7 +447,11 @@ export default function HomeScreen() {
 
         <View style={styles.popularList}>
           {popularItems.map((item) => (
-            <View key={item.id} style={styles.popularItemCard}>
+            <Pressable
+              key={item.id}
+              style={styles.popularItemCard}
+              onPress={() => handleOpenCustomize(item)}
+            >
               <Image
                 source={{ uri: resolveMenuImageUrl(item, categories ?? []) }}
                 style={styles.popularItemImage}
@@ -373,11 +471,11 @@ export default function HomeScreen() {
               </View>
               <Pressable
                 style={styles.popularAddButton}
-                onPress={() => handleQuickAdd(item)}
+                onPress={(e) => handleQuickAdd(item, e)}
               >
                 <Plus size={18} color="#FFFFFF" strokeWidth={3} />
               </Pressable>
-            </View>
+            </Pressable>
           ))}
         </View>
 
@@ -403,7 +501,7 @@ export default function HomeScreen() {
 
       {/* Floating Cart CTA (appears when items in cart) */}
       {itemCount > 0 && (
-        <View style={styles.floatingCartContainer}>
+        <View style={styles.floatingCartContainer} ref={floatingCartRef} collapsable={false}>
           <Pressable
             style={styles.floatingCart}
             onPress={() => router.push("/cart")}
@@ -434,7 +532,22 @@ export default function HomeScreen() {
         onClose={closeSearch}
         results={searchResults}
         categories={categories ?? []}
-        onAdd={handleQuickAdd}
+        onAdd={(item, e) => handleQuickAdd(item, e)}
+        onSelect={handleSearchSelect}
+      />
+
+      <ItemCustomizeModal
+        item={customizingItem}
+        categories={categories ?? []}
+        onClose={() => setCustomizingItem(null)}
+        onAdd={handleCustomizeAdd}
+      />
+
+      <AddToCartFlyOverlay
+        flights={flights}
+        onFlightEnd={(id) =>
+          setFlights((prev) => prev.filter((f) => f.id !== id))
+        }
       />
     </SafeAreaView>
   );

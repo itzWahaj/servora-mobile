@@ -18,6 +18,8 @@ export interface ItemModifier {
   price_adjustment: number;
   is_default: boolean;
   sort_order: number;
+  is_available?: boolean;
+  max_selections?: number;
 }
 
 export interface MenuItem {
@@ -67,6 +69,18 @@ export interface Address {
   address_line_2?: string;
   city: string;
   is_default?: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface GuestDeliveryDraft {
+  full_name: string;
+  phone: string;
+  address_line_1: string;
+  address_line_2?: string;
+  city: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export interface CustomerProfile {

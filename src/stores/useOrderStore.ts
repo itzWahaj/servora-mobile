@@ -34,6 +34,9 @@ interface OrderState {
   isPlacing: boolean;
   error: string | null;
   lastFetchedAt: number | null;
+  /** WebSocket / polling feed status for the Orders UI. */
+  liveStatus: "offline" | "connecting" | "live" | "polling";
+  lastStatusChangeAt: number | null;
 
   placeOrder: (input: {
     items: CartItem[];
@@ -44,7 +47,10 @@ interface OrderState {
     tipAmount?: number;
   }) => Promise<CustomerOrder>;
   fetchMyOrders: (opts?: { force?: boolean }) => Promise<void>;
-  pollActiveOrder: () => Promise<void>;
+  pollActiveOrder: () => Promise<boolean>;
+  /** Merge a live order payload (WebSocket or poll). Returns true if status changed. */
+  applyOrderUpdate: (order: CustomerOrder) => boolean;
+  setLiveStatus: (status: OrderState["liveStatus"]) => void;
   reorderToCart: (order: CustomerOrder) => number;
   rateOrder: (
     orderId: number,
@@ -68,6 +74,70 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   isPlacing: false,
   error: null,
   lastFetchedAt: null,
+  liveStatus: "offline",
+  lastStatusChangeAt: null,
+
+  setLiveStatus: (liveStatus) => set({ liveStatus }),
+
+  applyOrderUpdate: (order) => {
+    const prev =
+      get().activeOrder?.id === order.id
+        ? get().activeOrder
+        : get().pastOrders.find((o) => o.id === order.id) || null;
+    // WS payloads are sometimes slim — keep prior line items / totals when missing
+    const merged: CustomerOrder = {
+      ...(prev || order),
+      ...order,
+      items:
+        order.items && order.items.length > 0
+          ? order.items
+          : prev?.items?.length
+            ? prev.items
+            : order.items || [],
+      total: order.total || prev?.total || 0,
+      restaurant_name:
+        order.restaurant_name || prev?.restaurant_name || "The Foodie's Lounge",
+    };
+    const wasActive = get().activeOrder?.id === merged.id ? get().activeOrder : null;
+    const statusChanged = Boolean(
+      prev && prev.status !== merged.status
+    );
+    const closed =
+      merged.status === "delivered" || merged.status === "cancelled";
+
+    if (closed) {
+      set((state) => ({
+        activeOrder:
+          state.activeOrder?.id === merged.id ? null : state.activeOrder,
+        pastOrders: [
+          merged,
+          ...state.pastOrders.filter((o) => o.id !== merged.id),
+        ],
+        lastFetchedAt: Date.now(),
+        lastStatusChangeAt: statusChanged
+          ? Date.now()
+          : state.lastStatusChangeAt,
+      }));
+      return statusChanged || Boolean(wasActive);
+    }
+
+    if (ACTIVE.includes(merged.status)) {
+      set((state) => ({
+        activeOrder:
+          !state.activeOrder || state.activeOrder.id === merged.id
+            ? merged
+            : state.activeOrder,
+        pastOrders: state.pastOrders.filter((o) => o.id !== merged.id),
+        lastFetchedAt: Date.now(),
+        lastStatusChangeAt: statusChanged
+          ? Date.now()
+          : state.lastStatusChangeAt,
+      }));
+      return statusChanged || !wasActive;
+    }
+
+    return false;
+  },
 
   placeOrder: async ({
     items,
@@ -165,23 +235,13 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
   pollActiveOrder: async () => {
     const current = get().activeOrder;
-    if (!current || !ACTIVE.includes(current.status)) return;
-    if (!(await getAccessToken())) return;
+    if (!current || !ACTIVE.includes(current.status)) return false;
+    if (!(await getAccessToken())) return false;
     try {
       const detail = await fetchOrderDetail(current.id);
-      if (detail.status === "delivered" || detail.status === "cancelled") {
-        set((state) => ({
-          activeOrder: null,
-          pastOrders: [
-            detail,
-            ...state.pastOrders.filter((o) => o.id !== detail.id),
-          ],
-        }));
-      } else {
-        set({ activeOrder: detail });
-      }
+      return get().applyOrderUpdate(detail);
     } catch {
-      /* keep current */
+      return false;
     }
   },
 

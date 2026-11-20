@@ -5,6 +5,7 @@ import { StyleSheet, useColorScheme, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import AppAlert from '@/components/AppAlert';
 import AppTabs from '@/components/app-tabs';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useRestaurantStore } from '@/stores/useRestaurantStore';
@@ -36,6 +37,7 @@ export default function TabLayout() {
         <View style={styles.root}>
           <AppTabs />
           <AnimatedSplashOverlay />
+          <AppAlert />
         </View>
       </ThemeProvider>
     </GestureHandlerRootView>

@@ -38,6 +38,8 @@ import { useCartStore } from "@/stores/useCartStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useOrderStore } from "@/stores/useOrderStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
+import { errorMessage, showAlert } from "@/stores/useAlertStore";
+import { formatGeocodedAddress } from "@/lib/formatGeocodedAddress";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
@@ -155,6 +157,7 @@ export default function CartScreen() {
   const [guestLat, setGuestLat] = useState<number | null>(null);
   const [guestLng, setGuestLng] = useState<number | null>(null);
   const [locating, setLocating] = useState(false);
+  const [locationApproximate, setLocationApproximate] = useState(false);
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
   const [editingCartId, setEditingCartId] = useState<string | null>(null);
@@ -248,7 +251,7 @@ export default function CartScreen() {
 
   const handleApplyVoucher = () => {
     if (!voucherCode.trim()) return;
-    alert("No active voucher matches that code.");
+    showAlert("No active voucher matches that code.", "Voucher");
   };
 
   const guestDraftValid = () =>
@@ -277,42 +280,46 @@ export default function CartScreen() {
       setLocating(true);
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
-        alert("Location permission is required to fill your address.");
+        showAlert(
+          "Location permission is required to fill your address.",
+          "Location"
+        );
         return;
       }
       const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.High,
       });
-      const { latitude, longitude } = pos.coords;
+      // Backend DecimalField(max_digits=9, decimal_places=6)
+      const latitude = Math.round(pos.coords.latitude * 1e6) / 1e6;
+      const longitude = Math.round(pos.coords.longitude * 1e6) / 1e6;
       setGuestLat(latitude);
       setGuestLng(longitude);
+
       const places = await Location.reverseGeocodeAsync({
         latitude,
         longitude,
       });
       const place = places[0];
       if (place) {
-        const street = [place.streetNumber, place.street, place.name]
-          .filter(Boolean)
-          .join(" ")
-          .trim();
-        const city =
-          place.city || place.subregion || place.region || guestCity || "Faisalabad";
-        if (street) setGuestStreet(street);
-        if (city) setGuestCity(city);
+        const formatted = formatGeocodedAddress(place, {
+          latitude,
+          longitude,
+        });
+        setGuestStreet(formatted.street);
+        setGuestCity(formatted.city);
+        setLocationApproximate(formatted.approximate);
       } else {
-        setGuestStreet((prev) =>
-          prev.trim()
-            ? prev
-            : `Near ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
-        );
+        setGuestStreet(`Near ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
+        setLocationApproximate(true);
       }
       setShowAddressForm(true);
     } catch (e) {
-      alert(
-        e instanceof Error
-          ? e.message
-          : "Could not read your location. Enter the address manually."
+      showAlert(
+        errorMessage(
+          e,
+          "Could not read your location. Enter the address manually."
+        ),
+        "Location"
       );
     } finally {
       setLocating(false);
@@ -322,7 +329,10 @@ export default function CartScreen() {
   const goNext = async () => {
     if (step === "cart") {
       if (belowMin) {
-        alert(`Minimum order is Rs. ${minOrder}. Add a few more items.`);
+        showAlert(
+          `Minimum order is Rs. ${minOrder}. Add a few more items.`,
+          "Minimum order"
+        );
         return;
       }
       setStep("delivery");
@@ -336,10 +346,11 @@ export default function CartScreen() {
         }
         if (!guestDraftValid()) {
           const phoneOk = isValidPkMobile(guestPhone);
-          alert(
+          showAlert(
             !phoneOk && guestPhone.trim()
               ? "Phone must be 11 digits starting with 03 (e.g. 03xxxxxxxxx)."
-              : "Enter your name, a valid 03xxxxxxxxx phone, and delivery street address to continue — no account needed."
+              : "Enter your name, a valid 03xxxxxxxxx phone, and delivery street address to continue — no account needed.",
+            "Delivery details"
           );
           setShowAddressForm(true);
           return;
@@ -357,7 +368,7 @@ export default function CartScreen() {
             });
             setShowAddressForm(false);
           } catch (e) {
-            alert(e instanceof Error ? e.message : "Could not save address");
+            showAlert(errorMessage(e, "Could not save address"), "Address");
             return;
           }
         }
@@ -381,11 +392,17 @@ export default function CartScreen() {
     if (items.length === 0) return;
     await fetchStoreStatus({ force: true });
     if (useRestaurantStore.getState().isAcceptingOrders !== true) {
-      alert("Orders are paused — the store is closed right now.");
+      showAlert(
+        "Orders are paused — the store is closed right now.",
+        "Store closed"
+      );
       return;
     }
     if (belowMin) {
-      alert(`Minimum order is Rs. ${minOrder}. Add a few more items.`);
+      showAlert(
+        `Minimum order is Rs. ${minOrder}. Add a few more items.`,
+        "Minimum order"
+      );
       setStep("cart");
       return;
     }
@@ -407,7 +424,10 @@ export default function CartScreen() {
           }
         }
         if (!address?.id) {
-          alert("Add a delivery address to place your order.");
+          showAlert(
+            "Add a delivery address to place your order.",
+            "Delivery address"
+          );
           setStep("delivery");
           setShowAddressForm(true);
           return;
@@ -425,7 +445,7 @@ export default function CartScreen() {
       clearCart();
       router.push("/orders");
     } catch (e) {
-      alert(e instanceof Error ? e.message : "Could not place order");
+      showAlert(errorMessage(e, "Could not place order"), "Order failed");
     }
   };
 
@@ -853,8 +873,12 @@ export default function CartScreen() {
                       placeholder="Street address / landmark"
                       placeholderTextColor="#806D63"
                       value={guestStreet}
-                      onChangeText={setGuestStreet}
+                      onChangeText={(t) => {
+                        setGuestStreet(t);
+                        setLocationApproximate(false);
+                      }}
                       style={styles.addrInput}
+                      multiline
                     />
                     <TextInput
                       placeholder="City"
@@ -863,9 +887,15 @@ export default function CartScreen() {
                       onChangeText={setGuestCity}
                       style={styles.addrInput}
                     />
+                    {locationApproximate ? (
+                      <Text style={styles.locationHint}>
+                        Map found an approximate area — add house/street or a
+                        nearby landmark so the rider can find you.
+                      </Text>
+                    ) : null}
                     {guestLat != null && guestLng != null ? (
                       <Text style={styles.coordsNote}>
-                        Pin: {guestLat.toFixed(5)}, {guestLng.toFixed(5)}
+                        Pin saved: {guestLat.toFixed(5)}, {guestLng.toFixed(5)}
                       </Text>
                     ) : null}
                     {selectedAddress ? (
@@ -1337,10 +1367,21 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#3A2018",
   },
+  locationHint: {
+    fontSize: 11,
+    lineHeight: 16,
+    color: "#A67C00",
+    backgroundColor: "rgba(217, 165, 28, 0.12)",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 6,
+  },
   addrInput: {
     backgroundColor: "#F5EDE4",
     borderRadius: 14,
     paddingHorizontal: 12,
+    textAlignVertical: "top",
     paddingVertical: 10,
     color: "#2B1A15",
     fontSize: 12,

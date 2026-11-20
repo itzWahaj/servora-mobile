@@ -22,6 +22,12 @@ const API_BASE =
 const ACCESS_KEY = "fl_access_token";
 const REFRESH_KEY = "fl_refresh_token";
 
+/** Backend Address.latitude/longitude are Decimal(9, 6). */
+function roundCoord(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return Math.round(value * 1e6) / 1e6;
+}
+
 export async function getAccessToken(): Promise<string | null> {
   return tokenGet(ACCESS_KEY);
 }
@@ -58,18 +64,69 @@ async function tryRefreshAccessToken(): Promise<string | null> {
   }
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  special_instructions: "Kitchen notes",
+  notes: "Item notes",
+  address_line_1: "Street address",
+  address_line_2: "Address line 2",
+  full_name: "Name",
+  phone: "Phone",
+  city: "City",
+  delivery_address_id: "Delivery address",
+  restaurant_id: "Restaurant",
+  items: "Cart items",
+  label: "Address label",
+};
+
+/** Walk Django-style nested validation errors until a human-readable string. */
+function extractErrorMessage(
+  value: unknown,
+  depth = 0,
+  fieldKey?: string
+): string | null {
+  if (depth > 6 || value == null) return null;
+  if (typeof value === "string") {
+    const t = value.trim();
+    if (!t) return null;
+    if (fieldKey && FIELD_LABELS[fieldKey]) {
+      return `${FIELD_LABELS[fieldKey]}: ${t}`;
+    }
+    if (fieldKey && !["detail", "message", "error", "non_field_errors"].includes(fieldKey)) {
+      return `${fieldKey.replace(/_/g, " ")}: ${t}`;
+    }
+    return t;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const msg = extractErrorMessage(item, depth + 1, fieldKey);
+      if (msg) return msg;
+    }
+    return null;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["detail", "message", "error", "non_field_errors"]) {
+      if (key in record) {
+        const msg = extractErrorMessage(record[key], depth + 1, key);
+        if (msg) return msg;
+      }
+    }
+    for (const [key, nested] of Object.entries(record)) {
+      const msg = extractErrorMessage(nested, depth + 1, key);
+      if (msg) return msg;
+    }
+  }
+  return null;
+}
+
 async function parseError(res: Response): Promise<string> {
   try {
     const body = await res.json();
-    if (typeof body?.detail === "string") return body.detail;
-    if (Array.isArray(body?.non_field_errors) && body.non_field_errors[0]) {
-      return String(body.non_field_errors[0]);
-    }
-    if (body && typeof body === "object") {
-      const first = Object.values(body).flat?.() ?? Object.values(body);
-      const msg = Array.isArray(first) ? first[0] : first;
-      if (msg) return String(msg);
-    }
+    const msg = extractErrorMessage(body);
+    if (msg && msg !== "[object Object]") return msg;
   } catch {
     /* ignore */
   }
@@ -191,7 +248,7 @@ type ApiOrderItem = {
   modifiers?: { modifier_name: string; price_adjustment?: number | string }[];
 };
 
-type ApiOrder = {
+export type ApiOrder = {
   id: number;
   order_number: string;
   restaurant_name?: string;
@@ -439,11 +496,13 @@ export async function createAddress(input: {
       body: JSON.stringify({
         label: LABEL_TO_API[input.label],
         address_line_1: input.address_line_1.trim(),
-        address_line_2: input.address_line_2?.trim() || "",
+        ...(input.address_line_2?.trim()
+          ? { address_line_2: input.address_line_2.trim() }
+          : {}),
         city: input.city.trim() || "Faisalabad",
         is_default: input.is_default ?? true,
-        latitude: input.latitude ?? null,
-        longitude: input.longitude ?? null,
+        latitude: roundCoord(input.latitude),
+        longitude: roundCoord(input.longitude),
       }),
     },
     true
@@ -471,10 +530,12 @@ export async function guestCheckout(input: {
       full_name: input.full_name.trim(),
       phone: input.phone.trim(),
       address_line_1: input.address_line_1.trim(),
-      address_line_2: input.address_line_2?.trim() || "",
+      ...(input.address_line_2?.trim()
+        ? { address_line_2: input.address_line_2.trim() }
+        : {}),
       city: input.city.trim() || "Faisalabad",
-      latitude: input.latitude ?? null,
-      longitude: input.longitude ?? null,
+      latitude: roundCoord(input.latitude),
+      longitude: roundCoord(input.longitude),
       label: LABEL_TO_API[input.label || "Other"],
     }),
   });
@@ -506,21 +567,31 @@ export async function createOrder(input: {
   items: CartItem[];
   paymentMethod: PaymentMethod;
 }): Promise<CustomerOrder> {
-  const payload = {
+  // Omit blank optional strings — DRF CharField rejects "" unless allow_blank=True.
+  const kitchenNotes = input.specialInstructions?.trim() || "";
+  const payload: Record<string, unknown> = {
     restaurant_id: input.restaurantId,
-    delivery_address_id: input.deliveryAddressId,
     order_type: input.orderType,
-    special_instructions: input.specialInstructions || "",
     tip_amount: input.orderType === "delivery" ? input.tipAmount || 0 : 0,
-    items: input.items.map((item) => ({
-      menu_item_id: item.menu_item.id,
-      quantity: item.quantity,
-      notes: item.notes || "",
-      modifiers: item.selected_modifiers.map((m) => ({
-        modifier_id: m.id,
-      })),
-    })),
+    items: input.items.map((item) => {
+      const notes = item.notes?.trim() || "";
+      const row: Record<string, unknown> = {
+        menu_item_id: item.menu_item.id,
+        quantity: item.quantity,
+        modifiers: item.selected_modifiers.map((m) => ({
+          modifier_id: m.id,
+        })),
+      };
+      if (notes) row.notes = notes;
+      return row;
+    }),
   };
+  if (input.orderType === "delivery" && input.deliveryAddressId != null) {
+    payload.delivery_address_id = input.deliveryAddressId;
+  }
+  if (kitchenNotes) {
+    payload.special_instructions = kitchenNotes;
+  }
 
   const order = await apiFetch<ApiOrder>(
     "/api/orders/",

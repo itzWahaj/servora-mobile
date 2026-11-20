@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from "react";
+import React from "react";
 import {
   View,
   Text,
@@ -10,7 +10,7 @@ import {
   Share,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import {
   Clock,
   CheckCircle2,
@@ -20,12 +20,31 @@ import {
   RotateCcw,
   Share2,
   Star,
+  MapPin,
+  ExternalLink,
 } from "lucide-react-native";
 import { useOrderStore } from "@/stores/useOrderStore";
 import { useAuthStore } from "@/stores/useAuthStore";
-import { useMenuStore } from "@/stores/useMenuStore";
 import { useEtaCountdown } from "@/hooks/useEtaCountdown";
+import { useOrderLiveSync } from "@/hooks/useOrderLiveSync";
+import { errorMessage, showAlert } from "@/stores/useAlertStore";
+import { mapsQueryFromAddress, openInMaps } from "@/lib/openInMaps";
 import { OrderStatus, CustomerOrder } from "@/types";
+
+function liveLabel(
+  status: "offline" | "connecting" | "live" | "polling"
+): string {
+  switch (status) {
+    case "live":
+      return "Live";
+    case "connecting":
+      return "Connecting…";
+    case "polling":
+      return "Updating…";
+    default:
+      return "Offline";
+  }
+}
 
 function RateOrderRow({ order }: { order: CustomerOrder }) {
   const rateOrder = useOrderStore((s) => s.rateOrder);
@@ -60,7 +79,10 @@ function RateOrderRow({ order }: { order: CustomerOrder }) {
               setBusy(true);
               void rateOrder(order.id, score)
                 .catch((e) =>
-                  alert(e instanceof Error ? e.message : "Could not save rating")
+                  showAlert(
+                    errorMessage(e, "Could not save rating"),
+                    "Rating"
+                  )
                 )
                 .finally(() => setBusy(false));
             }}
@@ -73,7 +95,13 @@ function RateOrderRow({ order }: { order: CustomerOrder }) {
   );
 }
 
-function ActiveOrderCard({ order }: { order: CustomerOrder }) {
+function ActiveOrderCard({
+  order,
+  feedStatus,
+}: {
+  order: CustomerOrder;
+  feedStatus: "offline" | "connecting" | "live" | "polling";
+}) {
   const eta = useEtaCountdown(order);
 
   const steps: {
@@ -155,9 +183,16 @@ function ActiveOrderCard({ order }: { order: CustomerOrder }) {
       <View style={styles.activeHeader}>
         <View>
           <View style={styles.activeBadgeRow}>
-            <View style={styles.pulsingDot} />
+            <View
+              style={[
+                styles.pulsingDot,
+                feedStatus === "live" && styles.pulsingDotLive,
+                feedStatus === "offline" && styles.pulsingDotOffline,
+              ]}
+            />
             <Text style={styles.activeBadgeText}>
-              LIVE · {order.order_type === "pickup" ? "PICKUP" : "DELIVERY"}
+              {liveLabel(feedStatus).toUpperCase()} ·{" "}
+              {order.order_type === "pickup" ? "PICKUP" : "DELIVERY"}
             </Text>
           </View>
           <Text style={styles.orderNumberText}>{order.order_number}</Text>
@@ -238,6 +273,43 @@ function ActiveOrderCard({ order }: { order: CustomerOrder }) {
         })}
       </View>
 
+      {order.order_type === "delivery" &&
+        order.delivery_address?.address_line_1 && (
+          <View style={styles.deliveryBlock}>
+            <View style={styles.deliveryHeader}>
+              <MapPin size={14} color="#D9A51C" />
+              <Text style={styles.deliveryLabel}>
+                {order.delivery_address.label || "Delivery"}
+                {typeof order.delivery_address.latitude === "number" &&
+                typeof order.delivery_address.longitude === "number"
+                  ? " · GPS pin"
+                  : ""}
+              </Text>
+            </View>
+            <Text style={styles.deliveryText}>
+              {mapsQueryFromAddress(order.delivery_address)}
+            </Text>
+            <Pressable
+              style={styles.mapsBtn}
+              onPress={() => {
+                void openInMaps({
+                  latitude: order.delivery_address.latitude,
+                  longitude: order.delivery_address.longitude,
+                  label: order.delivery_address.label || "Delivery",
+                  addressLine: mapsQueryFromAddress(order.delivery_address),
+                }).then((ok) => {
+                  if (!ok) {
+                    showAlert("No map location available for this order.", "Maps");
+                  }
+                });
+              }}
+            >
+              <ExternalLink size={12} color="#3A2018" strokeWidth={2.5} />
+              <Text style={styles.mapsBtnText}>Open in Maps</Text>
+            </Pressable>
+          </View>
+        )}
+
       <View style={styles.activeItemsSummary}>
         <Text style={styles.summaryTitle}>Ordered Items:</Text>
         {order.items.map((item, i) => (
@@ -263,36 +335,27 @@ export default function OrdersScreen() {
   const activeOrder = useOrderStore((s) => s.activeOrder);
   const pastOrders = useOrderStore((s) => s.pastOrders);
   const isLoading = useOrderStore((s) => s.isLoading);
+  const liveStatus = useOrderStore((s) => s.liveStatus);
   const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
-  const pollActiveOrder = useOrderStore((s) => s.pollActiveOrder);
   const reorderToCart = useOrderStore((s) => s.reorderToCart);
-  const fetchMenu = useMenuStore((s) => s.fetchMenu);
+  const [pullRefreshing, setPullRefreshing] = React.useState(false);
 
-  useFocusEffect(
-    useCallback(() => {
-      if (customer) {
-        void fetchMyOrders({ force: true });
-        void fetchMenu();
-      }
-    }, [customer, fetchMyOrders, fetchMenu])
-  );
-
-  useEffect(() => {
-    if (!customer || !activeOrder) return;
-    const id = setInterval(() => {
-      void pollActiveOrder();
-    }, 10_000);
-    return () => clearInterval(id);
-  }, [customer, activeOrder?.id, activeOrder?.status, pollActiveOrder]);
+  useOrderLiveSync();
 
   const handleReorder = (order: CustomerOrder) => {
     const n = reorderToCart(order);
     if (n === 0) {
-      alert("Those items are unavailable right now. Browse the menu instead.");
+      showAlert(
+        "Those items are unavailable right now. Browse the menu instead.",
+        "Reorder"
+      );
       router.push("/menu");
       return;
     }
-    alert(`Added ${n} item${n === 1 ? "" : "s"} to your cart.`);
+    showAlert(
+      `Added ${n} item${n === 1 ? "" : "s"} to your cart.`,
+      "Reorder"
+    );
     router.push("/cart");
   };
 
@@ -322,7 +385,23 @@ export default function OrdersScreen() {
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Order Tracking & History</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.headerTitle}>Order Tracking & History</Text>
+          {customer ? (
+            <View style={styles.liveChip}>
+              <View
+                style={[
+                  styles.liveChipDot,
+                  liveStatus === "live" && styles.pulsingDotLive,
+                  liveStatus === "offline" && styles.pulsingDotOffline,
+                  (liveStatus === "connecting" || liveStatus === "polling") &&
+                    styles.pulsingDotBusy,
+                ]}
+              />
+              <Text style={styles.liveChipText}>{liveLabel(liveStatus)}</Text>
+            </View>
+          ) : null}
+        </View>
       </View>
 
       <ScrollView
@@ -331,8 +410,13 @@ export default function OrdersScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={isLoading}
-            onRefresh={() => fetchMyOrders({ force: true })}
+            refreshing={pullRefreshing}
+            onRefresh={() => {
+              setPullRefreshing(true);
+              void fetchMyOrders({ force: true }).finally(() =>
+                setPullRefreshing(false)
+              );
+            }}
             tintColor="#3A2018"
           />
         }
@@ -342,7 +426,7 @@ export default function OrdersScreen() {
         ) : null}
 
         {activeOrder ? (
-          <ActiveOrderCard order={activeOrder} />
+          <ActiveOrderCard order={activeOrder} feedStatus={liveStatus} />
         ) : (
           <View style={styles.noActiveCard}>
             <Clock size={32} color="#D9A51C" />
@@ -443,7 +527,36 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#E9DED5",
   },
-  headerTitle: { fontSize: 18, fontWeight: "900", color: "#3A2018" },
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  headerTitle: { fontSize: 18, fontWeight: "900", color: "#3A2018", flex: 1 },
+  liveChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#F5EDE4",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  liveChipDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: "#806D63",
+  },
+  liveChipText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  pulsingDotLive: { backgroundColor: "#4D8A35" },
+  pulsingDotOffline: { backgroundColor: "#D9362B" },
+  pulsingDotBusy: { backgroundColor: "#D9A51C" },
   scroll: { flex: 1 },
   scrollContent: { padding: 16, paddingBottom: 110, gap: 16 },
   activeOrderCard: {
@@ -529,6 +642,46 @@ const styles = StyleSheet.create({
   stepTitleCompleted: { color: "#2B1A15" },
   stepTitleCurrent: { color: "#D9A51C", fontWeight: "800" },
   stepDesc: { fontSize: 10, color: "#806D63", marginTop: 1 },
+  deliveryBlock: {
+    backgroundColor: "#FFFCF7",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
+    gap: 6,
+  },
+  deliveryHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  deliveryLabel: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#2B1A15",
+  },
+  deliveryText: {
+    fontSize: 11,
+    color: "#806D63",
+    lineHeight: 16,
+  },
+  mapsBtn: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#F5EDE4",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginTop: 2,
+  },
+  mapsBtnText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
   activeItemsSummary: {
     backgroundColor: "#F5EDE4",
     padding: 12,

@@ -7,16 +7,13 @@ import {
 } from 'react-native';
 import Animated, {
   FadeIn,
-  interpolate,
   interpolateColor,
   useAnimatedStyle,
   useSharedValue,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { usePathname, useRouter } from 'expo-router';
+import { usePathname } from 'expo-router';
 import {
   Tabs,
   TabList,
@@ -32,11 +29,10 @@ import {
   Clock,
   User,
 } from 'lucide-react-native';
-import { scheduleOnRN } from 'react-native-worklets';
 import { useCartStore } from '@/stores/useCartStore';
 import { useOrderStore } from '@/stores/useOrderStore';
 
-const SPRING = { damping: 20, stiffness: 240, mass: 0.75 };
+const PILL_MS = 160;
 
 const TAB_HREFS = ['/', '/menu', '/cart', '/orders', '/profile'] as const;
 
@@ -56,92 +52,50 @@ function pathToIndex(pathname: string): number {
 }
 
 export default function FloatingTabs() {
-  const itemCount = useCartStore((s) => s.getItemCount());
-  const activeOrder = useOrderStore((s) => s.activeOrder);
-  const pathname = usePathname();
-  const router = useRouter();
-  const activeIndexShared = useSharedValue(pathToIndex(pathname));
-
-  useEffect(() => {
-    activeIndexShared.value = pathToIndex(pathname);
-  }, [pathname, activeIndexShared]);
-
-  const goToIndex = useCallback(
-    (next: number) => {
-      if (next < 0 || next >= TAB_HREFS.length) return;
-      const current = pathToIndex(pathname);
-      if (next === current) return;
-      router.navigate(TAB_HREFS[next]);
-    },
-    [pathname, router]
+  const itemCount = useCartStore((s) =>
+    s.items.reduce((sum, item) => sum + item.quantity, 0)
   );
-
-  const swipe = useMemo(
-    () =>
-      Gesture.Pan()
-        .activeOffsetX([-32, 32])
-        .failOffsetY([-20, 20])
-        .onEnd((e) => {
-          'worklet';
-          const idx = activeIndexShared.value;
-          const goNext =
-            e.translationX < -60 || (e.translationX < -28 && e.velocityX < -500);
-          const goPrev =
-            e.translationX > 60 || (e.translationX > 28 && e.velocityX > 500);
-          if (goNext) {
-            scheduleOnRN(goToIndex, idx + 1);
-          } else if (goPrev) {
-            scheduleOnRN(goToIndex, idx - 1);
-          }
-        }),
-    [activeIndexShared, goToIndex]
-  );
+  const hasActiveOrder = useOrderStore((s) => !!s.activeOrder);
 
   return (
-    <GestureHandlerRootView style={styles.tabsRoot}>
-      <Tabs style={styles.tabsRoot}>
-        <GestureDetector gesture={swipe}>
-          <View style={styles.slotWrap}>
-            {/* Default TabSlot — reliable screen mounting / layout */}
-            <TabSlot style={styles.slot} />
-          </View>
-        </GestureDetector>
+    <Tabs style={styles.tabsRoot}>
+      {/* Keep visited screens attached — detach/reattach felt like a reload. */}
+      <TabSlot style={styles.slot} detachInactiveScreens={false} />
 
-        <TabList asChild>
-          <CustomTabList>
-            <TabTrigger name="index" href="/" asChild>
-              <TabButton icon={Home} label="Home" index={0} />
-            </TabTrigger>
+      <TabList asChild>
+        <CustomTabList>
+          <TabTrigger name="index" href="/" asChild>
+            <TabButton icon={Home} label="Home" index={0} />
+          </TabTrigger>
 
-            <TabTrigger name="menu" href="/menu" asChild>
-              <TabButton icon={UtensilsCrossed} label="Menu" index={1} />
-            </TabTrigger>
+          <TabTrigger name="menu" href="/menu" asChild>
+            <TabButton icon={UtensilsCrossed} label="Menu" index={1} />
+          </TabTrigger>
 
-            <TabTrigger name="cart" href="/cart" asChild>
-              <TabButton
-                icon={ShoppingBag}
-                label="Cart"
-                index={2}
-                badge={itemCount > 0 ? itemCount : undefined}
-              />
-            </TabTrigger>
+          <TabTrigger name="cart" href="/cart" asChild>
+            <TabButton
+              icon={ShoppingBag}
+              label="Cart"
+              index={2}
+              badge={itemCount > 0 ? itemCount : undefined}
+            />
+          </TabTrigger>
 
-            <TabTrigger name="orders" href="/orders" asChild>
-              <TabButton
-                icon={Clock}
-                label="Orders"
-                index={3}
-                dot={!!activeOrder}
-              />
-            </TabTrigger>
+          <TabTrigger name="orders" href="/orders" asChild>
+            <TabButton
+              icon={Clock}
+              label="Orders"
+              index={3}
+              dot={hasActiveOrder}
+            />
+          </TabTrigger>
 
-            <TabTrigger name="profile" href="/profile" asChild>
-              <TabButton icon={User} label="Profile" index={4} />
-            </TabTrigger>
-          </CustomTabList>
-        </TabList>
-      </Tabs>
-    </GestureHandlerRootView>
+          <TabTrigger name="profile" href="/profile" asChild>
+            <TabButton icon={User} label="Profile" index={4} />
+          </TabTrigger>
+        </CustomTabList>
+      </TabList>
+    </Tabs>
   );
 }
 
@@ -154,16 +108,15 @@ interface TabButtonProps extends TabTriggerSlotProps {
 }
 
 const TabButton = React.forwardRef<View, TabButtonProps>(function TabButton(
-  { icon: Icon, label, index, badge, dot, isFocused, ...props },
+  { icon: Icon, label, index, badge, dot, isFocused, onPress, ...props },
   ref
 ) {
   const ctx = React.useContext(TabBarContext);
   const progress = useSharedValue(isFocused ? 1 : 0);
   const press = useSharedValue(0);
-  const hover = useSharedValue(0);
 
   useEffect(() => {
-    progress.value = withSpring(isFocused ? 1 : 0, SPRING);
+    progress.value = withTiming(isFocused ? 1 : 0, { duration: PILL_MS });
     if (isFocused) ctx?.moveIndicator(index);
   }, [isFocused, index, ctx, progress]);
 
@@ -179,64 +132,38 @@ const TabButton = React.forwardRef<View, TabButtonProps>(function TabButton(
     [ctx, index, isFocused]
   );
 
-  const highlightStyle = useAnimatedStyle(() => {
-    const strength = Math.max(press.value, hover.value * 0.72);
-    return {
-      opacity: strength * (isFocused ? 0.55 : 1),
-      transform: [{ scale: 0.88 + strength * 0.12 }],
-      backgroundColor: interpolateColor(
-        strength,
-        [0, 1],
-        ['rgba(217, 165, 28, 0)', 'rgba(217, 165, 28, 0.22)']
-      ),
-    };
-  });
-
-  const contentStyle = useAnimatedStyle(() => {
-    const strength = Math.max(press.value, hover.value * 0.55);
-    return {
-      transform: [
-        { scale: 1 - strength * 0.07 },
-        { translateY: interpolate(progress.value, [0, 1], [1.5, 0]) },
-      ],
-    };
-  });
-
-  const iconStyle = useAnimatedStyle(() => ({
-    transform: [
-      { scale: 0.9 + progress.value * 0.16 + press.value * 0.04 },
-    ],
+  const highlightStyle = useAnimatedStyle(() => ({
+    opacity: press.value * (isFocused ? 0.1 : 0.22),
   }));
 
-  const labelStyle = useAnimatedStyle(() => {
-    const strength = Math.max(press.value, hover.value * 0.6);
-    return {
-      color: interpolateColor(
-        Math.max(progress.value, strength * 0.85),
-        [0, 1],
-        ['#8A766C', '#3A2018']
-      ),
-      opacity: 0.65 + progress.value * 0.35 + strength * 0.2,
-      transform: [{ scale: 0.96 + progress.value * 0.04 + strength * 0.02 }],
-    };
-  });
+  const iconStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: 0.92 + progress.value * 0.1 }],
+  }));
+
+  const labelStyle = useAnimatedStyle(() => ({
+    color: interpolateColor(
+      progress.value,
+      [0, 1],
+      ['#8A766C', '#3A2018']
+    ),
+    opacity: 0.72 + progress.value * 0.28,
+  }));
 
   return (
     <Pressable
       ref={ref}
       {...props}
       onLayout={onLayout}
-      onHoverIn={() => {
-        hover.value = withTiming(1, { duration: 140 });
-      }}
-      onHoverOut={() => {
-        hover.value = withTiming(0, { duration: 180 });
+      onPress={(e) => {
+        // Move the pill immediately — don't wait for route focus.
+        ctx?.moveIndicator(index);
+        onPress?.(e);
       }}
       onPressIn={() => {
-        press.value = withTiming(1, { duration: 80 });
+        press.value = withTiming(1, { duration: 60 });
       }}
       onPressOut={() => {
-        press.value = withTiming(0, { duration: 180 });
+        press.value = withTiming(0, { duration: 120 });
       }}
       accessibilityRole="tab"
       accessibilityState={{ selected: !!isFocused }}
@@ -246,7 +173,7 @@ const TabButton = React.forwardRef<View, TabButtonProps>(function TabButton(
         pointerEvents="none"
         style={[styles.tabHighlight, highlightStyle]}
       />
-      <Animated.View style={[styles.tabContent, contentStyle]}>
+      <View style={styles.tabContent}>
         <Animated.View style={[styles.iconContainer, iconStyle]}>
           <Icon
             size={21}
@@ -265,13 +192,14 @@ const TabButton = React.forwardRef<View, TabButtonProps>(function TabButton(
         <Animated.Text style={[styles.tabLabel, labelStyle]}>
           {label}
         </Animated.Text>
-      </Animated.View>
+      </View>
     </Pressable>
   );
 });
 
 function CustomTabList(props: TabListProps) {
   const insets = useSafeAreaInsets();
+  const pathname = usePathname();
   const indicatorX = useSharedValue(0);
   const indicatorW = useSharedValue(0);
   const ready = useSharedValue(0);
@@ -286,8 +214,8 @@ function CustomTabList(props: TabListProps) {
       const next = layout ?? layoutsRef.current[index];
       if (!next) return;
       if (ready.value === 1) {
-        indicatorX.value = withSpring(next.x, SPRING);
-        indicatorW.value = withSpring(next.width, SPRING);
+        indicatorX.value = withTiming(next.x, { duration: PILL_MS });
+        indicatorW.value = withTiming(next.width, { duration: PILL_MS });
       } else {
         indicatorX.value = next.x;
         indicatorW.value = next.width;
@@ -296,6 +224,11 @@ function CustomTabList(props: TabListProps) {
     },
     [indicatorX, indicatorW, ready]
   );
+
+  // Keep pill in sync if route changes without a tab press (e.g. router.push).
+  useEffect(() => {
+    moveIndicator(pathToIndex(pathname));
+  }, [pathname, moveIndicator]);
 
   const contextValue = useMemo(
     () => ({ setTabLayout, moveIndicator }),
@@ -318,7 +251,7 @@ function CustomTabList(props: TabListProps) {
           { paddingBottom: Math.max(insets.bottom, 10) },
         ]}
       >
-        <Animated.View entering={FadeIn.duration(400)} style={styles.innerContainer}>
+        <Animated.View entering={FadeIn.duration(280)} style={styles.innerContainer}>
           <View style={styles.innerSheen} pointerEvents="none" />
           <Animated.View style={[styles.activePill, indicatorStyle]} />
           <View style={styles.tabsRow}>{props.children}</View>
@@ -332,9 +265,6 @@ const styles = StyleSheet.create({
   tabsRoot: {
     flex: 1,
     backgroundColor: '#FFFCF7',
-  },
-  slotWrap: {
-    flex: 1,
   },
   slot: {
     flex: 1,
@@ -397,8 +327,7 @@ const styles = StyleSheet.create({
   tabHighlight: {
     ...StyleSheet.absoluteFillObject,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: 'rgba(217, 165, 28, 0.28)',
+    backgroundColor: 'rgba(58, 32, 24, 0.08)',
   },
   tabContent: {
     alignItems: 'center',

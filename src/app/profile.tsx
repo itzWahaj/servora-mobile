@@ -27,6 +27,7 @@ import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { fetchLoyalty } from "@/lib/api";
 import { BRAND } from "@/constants/brand";
+import { errorMessage, showAlert } from "@/stores/useAlertStore";
 import type { Address, LoyaltySummary } from "@/types";
 
 export default function ProfileScreen() {
@@ -115,7 +116,7 @@ export default function ProfileScreen() {
 
   const handleAddAddress = async () => {
     if (!addrLine.trim()) {
-      alert("Enter a street address");
+      showAlert("Enter a street address", "Address");
       return;
     }
     setAddrSaving(true);
@@ -128,7 +129,7 @@ export default function ProfileScreen() {
       setAddressModal(false);
       setAddrLine("");
     } catch (e) {
-      alert(e instanceof Error ? e.message : "Could not save address");
+      showAlert(errorMessage(e, "Could not save address"), "Address");
     } finally {
       setAddrSaving(false);
     }

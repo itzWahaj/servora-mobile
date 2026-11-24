@@ -118,6 +118,18 @@ module.exports = () => {
 
   const usesCleartext = /^http:\/\//i.test(apiBaseUrl);
 
+  // Release APKs need an explicit manifest flag — Expo field alone can be ignored
+  if (
+    usesCleartext &&
+    !plugins.some((p) =>
+      Array.isArray(p)
+        ? p[0] === "./plugins/withCleartextTraffic"
+        : p === "./plugins/withCleartextTraffic"
+    )
+  ) {
+    plugins.push(["./plugins/withCleartextTraffic", { enabled: true }]);
+  }
+
   return {
     ...base,
     name: restaurantName,

@@ -29,12 +29,17 @@ import { useAuthStore } from "@/stores/useAuthStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { useOrderStore } from "@/stores/useOrderStore";
-import { BRAND } from "@/constants/brand";
+import { TENANT } from "@/constants/tenant";
 import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
+import {
+  cityFromAddress,
+  formatOperatingHours,
+  shortRestaurantName,
+} from "@/lib/restaurantDisplay";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
-import { QuickCallFab } from "@/components/QuickCallFab";
 import { HomeSearch, HomeSearchButton } from "@/components/HomeSearch";
+import { ScreenHeader } from "@/components/ScreenHeader";
 import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
 import {
   AddToCartFlyOverlay,
@@ -43,7 +48,7 @@ import {
 } from "@/components/AddToCartFly";
 import { CartItemModifier, MenuItem } from "@/types";
 
-const logo = require("../../assets/images/logo.jpg");
+import { getTenantLogo } from "@/constants/tenantLogo";
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -58,7 +63,8 @@ export default function HomeScreen() {
   const itemCount = useCartStore((s) => s.getItemCount());
   const cartTotal = useCartStore((s) => s.getTotal());
   // Subscribe so cart totals recompute when delivery_fee / tax_rate arrive
-  useRestaurantStore((s) => s.restaurant);
+  const restaurant = useRestaurantStore((s) => s.restaurant);
+  const logo = getTenantLogo(restaurant?.logo_url);
   const favoriteIds = useFavoritesStore((s) => s.ids);
   const pastOrders = useOrderStore((s) => s.pastOrders);
   const reorderToCart = useOrderStore((s) => s.reorderToCart);
@@ -80,6 +86,13 @@ export default function HomeScreen() {
   useEffect(() => {
     if (customer) void fetchMyOrders();
   }, [customer, fetchMyOrders]);
+
+  const restaurantCity = cityFromAddress(restaurant?.address);
+  const restaurantHours = formatOperatingHours(restaurant?.operating_hours);
+  const restaurantShortName = shortRestaurantName(
+    restaurant?.name || TENANT.displayName
+  );
+  const socialUrl = restaurant?.facebook_url || restaurant?.website;
 
   const featuredItems = (menuItems ?? []).filter((i) => i.is_featured);
   const favoriteItems = (menuItems ?? [])
@@ -183,17 +196,37 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      {/* Top Header Bar */}
-      <View style={styles.header}>
+      <ScreenHeader
+        right={
+          <View style={styles.headerActions}>
+            <HomeSearchButton onPress={() => setSearchOpen(true)} />
+            <View ref={headerCartRef} collapsable={false}>
+              <Pressable
+                style={styles.cartIconButton}
+                onPress={() => router.push("/cart")}
+              >
+                <ShoppingBag size={20} color="#3A2018" />
+                {itemCount > 0 && (
+                  <View style={styles.headerCartBadge}>
+                    <Text style={styles.headerCartBadgeText}>{itemCount}</Text>
+                  </View>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        }
+      >
         <View style={styles.locationContainer}>
           <Image source={logo} style={styles.brandLogo} resizeMode="contain" />
-          <View>
-            <Text style={styles.brandTitle}>{BRAND.name}</Text>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.brandTitle} numberOfLines={1}>
+              {restaurant?.name || TENANT.displayName}
+            </Text>
             <Pressable
               style={styles.addressRow}
               onPress={() => router.push("/profile")}
             >
-              <MapPin size={12} color="#3A2018" />
+              <MapPin size={11} color="#806D63" />
               <Text style={styles.addressText} numberOfLines={1}>
                 {selectedAddress
                   ? `${selectedAddress.label}: ${selectedAddress.address_line_1}`
@@ -202,24 +235,7 @@ export default function HomeScreen() {
             </Pressable>
           </View>
         </View>
-
-        <View style={styles.headerActions}>
-          <HomeSearchButton onPress={() => setSearchOpen(true)} />
-          <View ref={headerCartRef} collapsable={false}>
-            <Pressable
-              style={styles.cartIconButton}
-              onPress={() => router.push("/cart")}
-            >
-              <ShoppingBag size={20} color="#3A2018" />
-              {itemCount > 0 && (
-                <View style={styles.headerCartBadge}>
-                  <Text style={styles.headerCartBadgeText}>{itemCount}</Text>
-                </View>
-              )}
-            </Pressable>
-          </View>
-        </View>
-      </View>
+      </ScreenHeader>
 
       <StoreStatusBanner />
 
@@ -231,13 +247,20 @@ export default function HomeScreen() {
         {/* Brand hero */}
         <View style={styles.promoBanner}>
           <View style={styles.promoContent}>
-            <View style={styles.promoTag}>
-              <Sparkles size={12} color="#D9A51C" />
-              <Text style={styles.promoTagText}>FAISALABAD FAVOURITE</Text>
-            </View>
-            <Text style={styles.promoTitle}>{BRAND.shortName}</Text>
+            {restaurantCity ? (
+              <View style={styles.promoTag}>
+                <Sparkles size={12} color="#D9A51C" />
+                <Text style={styles.promoTagText}>
+                  {restaurantCity.toUpperCase()} FAVOURITE
+                </Text>
+              </View>
+            ) : null}
+            <Text style={styles.promoTitle}>{restaurantShortName}</Text>
             <Text style={styles.promoSubtitle}>
-              Burgers, pizza, fries & more — open {BRAND.hours}
+              {restaurant?.description?.trim() ||
+                (restaurantHours
+                  ? `Open ${restaurantHours}`
+                  : "Fresh meals, ready when you are")}
             </Text>
             <Pressable
               style={styles.promoButton}
@@ -442,7 +465,9 @@ export default function HomeScreen() {
 
         {/* Popular Near You List */}
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Popular with Faisalabad Foodies</Text>
+          <Text style={styles.sectionTitle}>
+            {restaurantCity ? `Popular in ${restaurantCity}` : "Popular near you"}
+          </Text>
         </View>
 
         <View style={styles.popularList}>
@@ -480,24 +505,24 @@ export default function HomeScreen() {
         </View>
 
         {/* Official Facebook page */}
-        <Pressable
-          style={styles.facebookBanner}
-          onPress={() => Linking.openURL(BRAND.facebookUrl)}
-        >
-          <View style={styles.facebookBannerLeft}>
-            <Globe size={18} color="#3A2018" />
-            <View>
-              <Text style={styles.facebookBannerTitle}>Follow us on Facebook</Text>
-              <Text style={styles.facebookBannerSub}>
-                Menus, offers and lounge updates
-              </Text>
+        {socialUrl ? (
+          <Pressable
+            style={styles.facebookBanner}
+            onPress={() => Linking.openURL(socialUrl)}
+          >
+            <View style={styles.facebookBannerLeft}>
+              <Globe size={18} color="#3A2018" />
+              <View>
+                <Text style={styles.facebookBannerTitle}>Follow us online</Text>
+                <Text style={styles.facebookBannerSub}>
+                  Menus, offers and updates
+                </Text>
+              </View>
             </View>
-          </View>
-          <ChevronRight size={18} color="#3A2018" />
-        </Pressable>
+            <ChevronRight size={18} color="#3A2018" />
+          </Pressable>
+        ) : null}
       </ScrollView>
-
-      <QuickCallFab />
 
       {/* Floating Cart CTA (appears when items in cart) */}
       {itemCount > 0 && (
@@ -558,15 +583,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFCF7",
   },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    borderBottomWidth: 1,
-    borderBottomColor: "#E9DED5",
-  },
   locationContainer: {
     flexDirection: "row",
     alignItems: "center",
@@ -574,17 +590,17 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   brandLogo: {
-    width: 44,
-    height: 44,
+    width: 40,
+    height: 40,
     borderRadius: 12,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#E9DED5",
   },
   brandTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: "800",
-    color: "#3A2018",
+    color: "#2B1A15",
     letterSpacing: -0.3,
   },
   addressRow: {
@@ -592,11 +608,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
     marginTop: 2,
-    maxWidth: 220,
+    maxWidth: 200,
   },
   addressText: {
     fontSize: 11,
     color: "#806D63",
+    flexShrink: 1,
   },
   headerActions: {
     flexDirection: "row",
@@ -606,7 +623,7 @@ const styles = StyleSheet.create({
   cartIconButton: {
     width: 40,
     height: 40,
-    borderRadius: 14,
+    borderRadius: 12,
     backgroundColor: "#F5EDE4",
     alignItems: "center",
     justifyContent: "center",
@@ -633,7 +650,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingBottom: 110,
+    paddingBottom: 100,
+    paddingRight: 16,
   },
   promoBanner: {
     marginHorizontal: 16,
@@ -972,7 +990,7 @@ const styles = StyleSheet.create({
   },
   floatingCartContainer: {
     position: "absolute",
-    bottom: 78,
+    bottom: 96,
     left: 16,
     right: 16,
     zIndex: 40,

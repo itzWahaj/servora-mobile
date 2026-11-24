@@ -1,0 +1,9 @@
+{
+  "_comment": "Add one entry per restaurant. Then: npm run android:tenant -- <slug>. Icons: assets/tenants/<slug>/ (optional — else platform _default).",
+  "foodies-lounge": {
+    "id": 1,
+    "name": "The Foodie's Lounge",
+    "package": "com.flashiptechnologies.foodieslounge",
+    "scheme": "foodieslounge"
+  }
+}

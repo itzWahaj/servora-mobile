@@ -37,6 +37,7 @@ import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { MenuSkeletonList } from "@/components/Skeleton";
+import { ScreenHeader } from "@/components/ScreenHeader";
 import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
 import {
   AddToCartFlyOverlay,
@@ -230,26 +231,25 @@ export default function MenuScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.title}>Menu & Gourmet Recipes</Text>
-          <Text style={styles.subtitle}>Foodie's Lounge pizza, fries & rolls</Text>
-        </View>
-        <View ref={cartRef} collapsable={false}>
-          <Pressable
-            style={styles.cartBtn}
-            onPress={() => router.push("/cart")}
-          >
-            <ShoppingBag size={18} color="#3A2018" />
-            {itemCount > 0 && (
-              <View style={styles.cartBadge}>
-                <Text style={styles.cartBadgeText}>{itemCount}</Text>
-              </View>
-            )}
-          </Pressable>
-        </View>
-      </View>
+      <ScreenHeader
+        title="Menu"
+        subtitle="Pizza, fries, rolls & more"
+        right={
+          <View ref={cartRef} collapsable={false}>
+            <Pressable
+              style={styles.cartBtn}
+              onPress={() => router.push("/cart")}
+            >
+              <ShoppingBag size={18} color="#3A2018" />
+              {itemCount > 0 && (
+                <View style={styles.cartBadge}>
+                  <Text style={styles.cartBadgeText}>{itemCount}</Text>
+                </View>
+              )}
+            </Pressable>
+          </View>
+        }
+      />
 
       <StoreStatusBanner compact />
 
@@ -657,25 +657,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFCF7",
   },
-  header: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 6,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: "900",
-    color: "#3A2018",
-    letterSpacing: -0.3,
-  },
-  subtitle: {
-    fontSize: 10,
-    color: "#806D63",
-    marginTop: 1,
-  },
   cartBtn: {
     width: 38,
     height: 38,
@@ -998,7 +979,8 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   scrollContent: {
-    paddingBottom: 110,
+    paddingBottom: 100,
+    paddingRight: 16,
     paddingHorizontal: 16,
   },
   statusBox: {

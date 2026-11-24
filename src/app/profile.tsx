@@ -26,8 +26,14 @@ import { useAuthStore } from "@/stores/useAuthStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { fetchLoyalty } from "@/lib/api";
-import { BRAND } from "@/constants/brand";
+import { TENANT } from "@/constants/tenant";
 import { errorMessage, showAlert } from "@/stores/useAlertStore";
+import { ScreenHeader } from "@/components/ScreenHeader";
+import { useCallRestaurant } from "@/components/CallRestaurantModal";
+import {
+  cityFromAddress,
+  formatOperatingHours,
+} from "@/lib/restaurantDisplay";
 import type { Address, LoyaltySummary } from "@/types";
 
 export default function ProfileScreen() {
@@ -35,12 +41,8 @@ export default function ProfileScreen() {
   const addresses = useAuthStore((s) => s.addresses);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
-  const login = useAuthStore((s) => s.login);
-  const register = useAuthStore((s) => s.register);
   const logout = useAuthStore((s) => s.logout);
   const addAddress = useAuthStore((s) => s.addAddress);
-  const isAuthLoading = useAuthStore((s) => s.isAuthLoading);
-  const authError = useAuthStore((s) => s.authError);
   const restaurant = useRestaurantStore((s) => s.restaurant);
   const favoriteCount = useFavoritesStore((s) => s.ids.length);
   const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
@@ -74,45 +76,28 @@ export default function ProfileScreen() {
   const lifetimeSpend =
     loyalty?.lifetime_spend ?? customer?.lifetime_spend ?? 0;
   const savedCount = loyalty?.favorites_count ?? favoriteCount;
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
-
   const [addressModal, setAddressModal] = useState(false);
   const [addrLabel, setAddrLabel] = useState<Address["label"]>("Home");
   const [addrLine, setAddrLine] = useState("");
-  const [addrCity, setAddrCity] = useState("Faisalabad");
+  const [addrCity, setAddrCity] = useState("");
   const [addrSaving, setAddrSaving] = useState(false);
 
-  const contactPhone = restaurant?.phone || BRAND.phone;
-  const contactAddress = restaurant?.address || BRAND.address;
-  const facebookUrl = restaurant?.facebook_url || BRAND.facebookUrl;
-  const instagramUrl = restaurant?.instagram_url || BRAND.instagramUrl;
+  const contactPhone = restaurant?.phone || "";
+  const contactAddress = restaurant?.address || "";
+  const contactHours = formatOperatingHours(restaurant?.operating_hours);
+  const contactEmail = restaurant?.email || "";
+  const facebookUrl = restaurant?.facebook_url || restaurant?.website || "";
+  const instagramUrl = restaurant?.instagram_url || "";
+  const restaurantCity = cityFromAddress(restaurant?.address);
 
-  const handleAuth = async () => {
-    setFormError(null);
-    try {
-      if (mode === "login") {
-        await login(email, password);
-      } else {
-        if (!fullName.trim()) {
-          setFormError("Full name is required");
-          return;
-        }
-        await register({
-          email,
-          password,
-          full_name: fullName,
-          phone,
-        });
-      }
-    } catch (e) {
-      setFormError(e instanceof Error ? e.message : "Authentication failed");
-    }
-  };
+  React.useEffect(() => {
+    if (!addrCity && restaurantCity) setAddrCity(restaurantCity);
+  }, [addrCity, restaurantCity]);
+
+  const { startCall, modal: callModal } = useCallRestaurant(
+    contactPhone,
+    restaurant?.name || TENANT.displayName
+  );
 
   const handleAddAddress = async () => {
     if (!addrLine.trim()) {
@@ -124,7 +109,7 @@ export default function ProfileScreen() {
       await addAddress({
         label: addrLabel,
         address_line_1: addrLine,
-        city: addrCity || "Faisalabad",
+        city: addrCity || restaurantCity || "City",
       });
       setAddressModal(false);
       setAddrLine("");
@@ -137,9 +122,10 @@ export default function ProfileScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>My Profile & Account</Text>
-      </View>
+      <ScreenHeader
+        title="Profile"
+        subtitle={customer?.name || "Signed in"}
+      />
 
       <ScrollView
         style={styles.scroll}
@@ -149,18 +135,18 @@ export default function ProfileScreen() {
         <View style={styles.profileCard}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>
-              {(customer?.name || "Guest").slice(0, 2).toUpperCase()}
+              {(customer?.name || "CU").slice(0, 2).toUpperCase()}
             </Text>
           </View>
           <View style={styles.profileInfo}>
             <Text style={styles.customerName}>
-              {customer?.name || "Guest"}
+              {customer?.name || "Customer"}
             </Text>
             <Text style={styles.customerPhone}>
               {customer?.phone || "No phone on file"}
             </Text>
             <Text style={styles.customerEmail}>
-              {customer?.email || "Sign in to sync your account"}
+              {customer?.email || "No email on file"}
             </Text>
           </View>
         </View>
@@ -191,187 +177,111 @@ export default function ProfileScreen() {
           </View>
         ) : null}
 
-        {!customer ? (
-          <View style={styles.sectionCard}>
-            <View style={styles.authTabs}>
-              <Pressable
-                style={[styles.authTab, mode === "login" && styles.authTabActive]}
-                onPress={() => setMode("login")}
-              >
-                <Text
-                  style={[
-                    styles.authTabText,
-                    mode === "login" && styles.authTabTextActive,
-                  ]}
-                >
-                  Sign In
-                </Text>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.authTab,
-                  mode === "register" && styles.authTabActive,
-                ]}
-                onPress={() => setMode("register")}
-              >
-                <Text
-                  style={[
-                    styles.authTabText,
-                    mode === "register" && styles.authTabTextActive,
-                  ]}
-                >
-                  Create Account
-                </Text>
-              </Pressable>
-            </View>
-
-            {mode === "register" ? (
-              <>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Full name"
-                  placeholderTextColor="#806D63"
-                  value={fullName}
-                  onChangeText={setFullName}
-                />
-                <TextInput
-                  style={styles.input}
-                  placeholder="Phone (optional)"
-                  placeholderTextColor="#806D63"
-                  keyboardType="phone-pad"
-                  value={phone}
-                  onChangeText={setPhone}
-                />
-              </>
-            ) : null}
-
-            <TextInput
-              style={styles.input}
-              placeholder="Email"
-              placeholderTextColor="#806D63"
-              autoCapitalize="none"
-              keyboardType="email-address"
-              value={email}
-              onChangeText={setEmail}
-            />
-            <TextInput
-              style={styles.input}
-              placeholder="Password"
-              placeholderTextColor="#806D63"
-              secureTextEntry
-              value={password}
-              onChangeText={setPassword}
-            />
-
-            {(formError || authError) && (
-              <Text style={styles.errorText}>{formError || authError}</Text>
-            )}
-
-            <Pressable
-              style={styles.primaryBtn}
-              onPress={handleAuth}
-              disabled={isAuthLoading}
-            >
-              {isAuthLoading ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryBtnText}>
-                  {mode === "login" ? "Sign In" : "Create Account"}
-                </Text>
-              )}
+        <View style={styles.sectionCard}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Saved Delivery Addresses</Text>
+            <Pressable onPress={() => setAddressModal(true)}>
+              <Text style={styles.addAddressText}>+ Add New</Text>
             </Pressable>
           </View>
-        ) : (
-          <View style={styles.sectionCard}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Saved Delivery Addresses</Text>
-              <Pressable onPress={() => setAddressModal(true)}>
-                <Text style={styles.addAddressText}>+ Add New</Text>
-              </Pressable>
-            </View>
 
-            <View style={styles.addressesList}>
-              {addresses.length === 0 ? (
-                <Text style={styles.addressLine}>
-                  No saved addresses yet. Add one to checkout.
-                </Text>
-              ) : (
-                addresses.map((addr) => {
-                  const isSelected = selectedAddress?.id === addr.id;
-                  return (
-                    <Pressable
-                      key={addr.id}
-                      style={[
-                        styles.addressRow,
-                        isSelected && styles.addressRowSelected,
-                      ]}
-                      onPress={() => setSelectedAddress(addr)}
-                    >
-                      <MapPin
-                        size={16}
-                        color={isSelected ? "#D9A51C" : "#806D63"}
-                      />
-                      <View style={styles.addressInfo}>
-                        <Text style={styles.addressName}>{addr.label}</Text>
-                        <Text style={styles.addressLine}>
-                          {addr.address_line_1}, {addr.city}
-                        </Text>
-                      </View>
-                      {isSelected && (
-                        <Text style={styles.defaultBadge}>Active</Text>
-                      )}
-                    </Pressable>
-                  );
-                })
-              )}
-            </View>
+          <View style={styles.addressesList}>
+            {addresses.length === 0 ? (
+              <Text style={styles.addressLine}>
+                No saved addresses yet. Add one to checkout.
+              </Text>
+            ) : (
+              addresses.map((addr) => {
+                const isSelected = selectedAddress?.id === addr.id;
+                return (
+                  <Pressable
+                    key={addr.id}
+                    style={[
+                      styles.addressRow,
+                      isSelected && styles.addressRowSelected,
+                    ]}
+                    onPress={() => setSelectedAddress(addr)}
+                  >
+                    <MapPin
+                      size={16}
+                      color={isSelected ? "#D9A51C" : "#806D63"}
+                    />
+                    <View style={styles.addressInfo}>
+                      <Text style={styles.addressName}>{addr.label}</Text>
+                      <Text style={styles.addressLine}>
+                        {addr.address_line_1}, {addr.city}
+                      </Text>
+                    </View>
+                    {isSelected && (
+                      <Text style={styles.defaultBadge}>Active</Text>
+                    )}
+                  </Pressable>
+                );
+              })
+            )}
           </View>
-        )}
+        </View>
 
         <View style={styles.contactCard}>
           <Text style={styles.contactHeading}>
-            {restaurant?.name || BRAND.name}
+            {restaurant?.name || TENANT.displayName}
           </Text>
-          <Text style={styles.contactLine}>{contactAddress}</Text>
-          <Text style={styles.contactLine}>Open {BRAND.hours}</Text>
-          <Pressable onPress={() => Linking.openURL(`tel:${contactPhone}`)}>
-            <Text style={styles.contactLink}>{contactPhone}</Text>
-          </Pressable>
-          <Pressable onPress={() => Linking.openURL(`mailto:${BRAND.email}`)}>
-            <Text style={styles.contactLink}>{BRAND.email}</Text>
-          </Pressable>
+          {contactAddress ? (
+            <Text style={styles.contactLine}>{contactAddress}</Text>
+          ) : null}
+          {contactHours ? (
+            <Text style={styles.contactLine}>Open {contactHours}</Text>
+          ) : null}
+          {contactPhone ? (
+            <Pressable onPress={startCall}>
+              <Text style={styles.contactLink}>{contactPhone}</Text>
+            </Pressable>
+          ) : null}
+          {contactEmail ? (
+            <Pressable onPress={() => Linking.openURL(`mailto:${contactEmail}`)}>
+              <Text style={styles.contactLink}>{contactEmail}</Text>
+            </Pressable>
+          ) : null}
         </View>
 
-        <Pressable
-          style={styles.facebookCard}
-          onPress={() => Linking.openURL(facebookUrl)}
-        >
-          <View style={styles.facebookLeft}>
-            <View style={styles.facebookIcon}>
-              <Globe size={18} color="#FFFFFF" />
+        {facebookUrl ? (
+          <Pressable
+            style={styles.facebookCard}
+            onPress={() => Linking.openURL(facebookUrl)}
+          >
+            <View style={styles.facebookLeft}>
+              <View style={styles.facebookIcon}>
+                <Globe size={18} color="#FFFFFF" />
+              </View>
+              <View>
+                <Text style={styles.facebookTitle}>Follow on Facebook</Text>
+                <Text style={styles.facebookSub} numberOfLines={1}>
+                  {facebookUrl.replace(/^https?:\/\//, "")}
+                </Text>
+              </View>
             </View>
-            <View>
-              <Text style={styles.facebookTitle}>Follow on Facebook</Text>
-              <Text style={styles.facebookSub}>facebook.com/thefoodieslounge</Text>
+            <ChevronRight size={18} color="#3A2018" />
+          </Pressable>
+        ) : null}
+        {instagramUrl ? (
+          <Pressable
+            style={styles.facebookCard}
+            onPress={() => Linking.openURL(instagramUrl)}
+          >
+            <View style={styles.facebookLeft}>
+              <View style={styles.facebookIcon}>
+                <Globe size={18} color="#FFFFFF" />
+              </View>
+              <View>
+                <Text style={styles.facebookTitle}>Follow on Instagram</Text>
+                <Text style={styles.facebookSub} numberOfLines={1}>
+                  {instagramUrl.replace(/^https?:\/\//, "")}
+                </Text>
+              </View>
             </View>
-          </View>
-          <ChevronRight size={18} color="#3A2018" />
-        </Pressable>
-        <Pressable
-          style={styles.facebookCard}
-          onPress={() => Linking.openURL(instagramUrl)}
-        >
-          <View style={styles.facebookLeft}>
-            <View style={styles.facebookIcon}>
-              <Globe size={18} color="#FFFFFF" />
-            </View>
-            <View>
-              <Text style={styles.facebookTitle}>Follow on Instagram</Text>
-              <Text style={styles.facebookSub}>{BRAND.instagramHandle}</Text>
-            </View>
-          </View>
-          <ChevronRight size={18} color="#3A2018" />
-        </Pressable>
+            <ChevronRight size={18} color="#3A2018" />
+          </Pressable>
+        ) : null}
 
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Preferences</Text>
@@ -485,6 +395,7 @@ export default function ProfileScreen() {
           </View>
         </View>
       </Modal>
+      {callModal}
     </SafeAreaView>
   );
 }
@@ -494,23 +405,12 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFCF7",
   },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#E9DED5",
-  },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: "900",
-    color: "#3A2018",
-  },
   scroll: {
     flex: 1,
   },
   scrollContent: {
     padding: 16,
-    paddingBottom: 110,
+    paddingBottom: 100,
     gap: 14,
   },
   profileCard: {

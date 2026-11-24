@@ -38,7 +38,7 @@ export function formatGeocodedAddress(
     place.subregion?.trim() ||
     place.district?.trim() ||
     place.region?.trim() ||
-    "Faisalabad";
+    "";
 
   const cityKey = city.toLowerCase();
   const notCity = (value?: string | null) => {

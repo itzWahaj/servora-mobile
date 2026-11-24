@@ -8,6 +8,7 @@ import {
   getAccessToken,
   guestCheckout,
   login as apiLogin,
+  loginWithGoogle as apiLoginWithGoogle,
   logout as apiLogout,
   register as apiRegister,
   setDefaultAddress,
@@ -25,6 +26,7 @@ interface AuthState {
 
   hydrate: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
+  loginWithGoogle: (idToken: string) => Promise<void>;
   register: (input: {
     email: string;
     password: string;
@@ -73,7 +75,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
     try {
       const customer = await fetchMe();
-      const addresses = await fetchAddresses();
+      let addresses: Awaited<ReturnType<typeof fetchAddresses>> = [];
+      if (!customer.staff_role) {
+        try {
+          addresses = await fetchAddresses();
+        } catch {
+          addresses = [];
+        }
+      }
       set({
         customer,
         addresses,
@@ -81,7 +90,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         authReady: true,
         authError: null,
       });
-      void useFavoritesStore.getState().syncFromServer();
+      if (!customer.staff_role) {
+        void useFavoritesStore.getState().syncFromServer();
+      }
     } catch {
       await clearTokens();
       set({
@@ -99,6 +110,37 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       await apiLogin(email.trim(), password);
       const customer = await fetchMe();
+      let addresses: Awaited<ReturnType<typeof fetchAddresses>> = [];
+      if (!customer.staff_role) {
+        try {
+          addresses = await fetchAddresses();
+        } catch {
+          addresses = [];
+        }
+      }
+      set({
+        customer,
+        addresses,
+        selectedAddress: pickSelected(addresses, null),
+        isAuthLoading: false,
+        authReady: true,
+        authError: null,
+      });
+      if (!customer.staff_role) {
+        void useFavoritesStore.getState().syncFromServer();
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Login failed";
+      set({ isAuthLoading: false, authError: message });
+      throw e;
+    }
+  },
+
+  loginWithGoogle: async (idToken) => {
+    set({ isAuthLoading: true, authError: null });
+    try {
+      await apiLoginWithGoogle(idToken);
+      const customer = await fetchMe();
       const addresses = await fetchAddresses();
       set({
         customer,
@@ -110,7 +152,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       void useFavoritesStore.getState().syncFromServer();
     } catch (e) {
-      const message = e instanceof Error ? e.message : "Login failed";
+      const message =
+        e instanceof Error ? e.message : "Google sign-in failed";
       set({ isAuthLoading: false, authError: message });
       throw e;
     }
@@ -184,7 +227,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         phone: draft.phone,
         address_line_1: draft.address_line_1,
         address_line_2: draft.address_line_2,
-        city: draft.city || "Faisalabad",
+        city: draft.city || "City",
         latitude: draft.latitude,
         longitude: draft.longitude,
         label: "Other",

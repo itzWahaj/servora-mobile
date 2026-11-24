@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Servora">
+  <rect width="128" height="128" rx="28" fill="#0A0C0B"/>
+  <!-- Ember curve (lower S) -->
+  <path
+    d="M92 38c-6-14-22-22-40-18-16 4-28 16-30 32-2 14 6 24 20 28 10 3 18 8 20 18 2 12-6 22-22 24"
+    stroke="#FF6B4A"
+    stroke-width="14"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <!-- Gold spark wing (upper S) -->
+  <path
+    d="M36 90c6 14 22 22 40 18 16-4 28-16 30-32 2-14-6-24-20-28-10-3-18-8-20-18-2-12 6-22 22-24"
+    stroke="#E8B84A"
+    stroke-width="14"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <!-- Teal accent -->
+  <path
+    d="M78 96c10 2 20-2 26-12"
+    stroke="#2EC4B6"
+    stroke-width="6"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <!-- Sparks -->
+  <path d="M78 34l2.2 5.4 5.8.4-4.4 3.8 1.4 5.6L78 46.4 72.8 49.2l1.4-5.6-4.4-3.8 5.8-.4z" fill="#0A0C0B"/>
+  <path d="M90 44l1.4 3.4 3.6.2-2.8 2.4.8 3.4L90 51.6 87 53.4l.8-3.4-2.8-2.4 3.6-.2z" fill="#0A0C0B"/>
+  <circle cx="68" cy="52" r="2.2" fill="#0A0C0B"/>
+</svg>

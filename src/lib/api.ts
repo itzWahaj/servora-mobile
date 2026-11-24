@@ -12,12 +12,12 @@ import type {
   LoyaltySummary,
   OrderStatus,
   PaymentMethod,
+  RestaurantTable,
 } from "@/types";
+import { TENANT, restaurantIdHeader } from "@/constants/tenant";
 import { tokenDelete, tokenGet, tokenSet } from "./tokenStorage";
 
-const API_BASE =
-  process.env.EXPO_PUBLIC_MENU_API_URL?.replace(/\/$/, "") ||
-  "http://187.53.140.138:8003";
+const API_BASE = TENANT.apiBaseUrl;
 
 const ACCESS_KEY = "fl_access_token";
 const REFRESH_KEY = "fl_refresh_token";
@@ -51,7 +51,11 @@ async function tryRefreshAccessToken(): Promise<string | null> {
   try {
     const res = await fetch(`${API_BASE}/api/auth/jwt/refresh/`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...restaurantIdHeader(),
+      },
       body: JSON.stringify({ refresh }),
     });
     if (!res.ok) return null;
@@ -140,6 +144,7 @@ async function apiFetch<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
+    ...restaurantIdHeader(),
     ...(options.headers as Record<string, string> | undefined),
   };
 
@@ -147,8 +152,11 @@ async function apiFetch<T>(
     headers["Content-Type"] = headers["Content-Type"] || "application/json";
   }
 
+  // Tenant lock: never allow callers to override the baked restaurant id.
+  headers["X-Restaurant-Id"] = String(TENANT.restaurantId);
+
   if (auth) {
-    let token = await getAccessToken();
+    const token = await getAccessToken();
     if (token) headers.Authorization = `Bearer ${token}`;
 
     let res = await fetch(`${API_BASE}${path}`, { ...options, headers });
@@ -190,22 +198,41 @@ export type MenuCatalogResponse = {
   updatedAt: string;
 };
 
+export type OperatingHoursDay = {
+  open?: string;
+  close?: string;
+  is_closed?: boolean;
+};
+
+export type OperatingHours = Record<string, OperatingHoursDay>;
+
 export type RestaurantStatus = {
   id: number;
   name: string;
   slug: string;
+  description?: string;
   phone?: string;
+  email?: string;
   address?: string;
   website?: string;
   facebook_url?: string;
   instagram_url?: string;
   maps_url?: string;
+  logo_url?: string;
+  operating_hours?: OperatingHours;
   is_accepting_orders: boolean;
   delivery_fee: number;
   min_order_amount: number;
   estimated_delivery_minutes: number;
   tax_rate: number;
   digital_tax_rate: number;
+};
+
+type ApiMembership = {
+  restaurant_id?: number;
+  role?: string;
+  slug?: string;
+  name?: string;
 };
 
 type ApiUser = {
@@ -222,7 +249,9 @@ type ApiUser = {
     lifetime_spend?: number;
     favorites_count?: number;
   } | null;
-  staff_profile?: { full_name?: string } | null;
+  staff_profile?: { full_name?: string; staff_role?: string } | null;
+  memberships?: ApiMembership[];
+  active_restaurant?: ApiMembership | null;
 };
 
 type ApiAddress = {
@@ -254,6 +283,8 @@ export type ApiOrder = {
   restaurant_name?: string;
   status: OrderStatus;
   order_type?: string;
+  table_label?: string;
+  placed_by_name?: string | null;
   subtotal?: number | string;
   delivery_fee?: number | string;
   tax_amount?: number | string;
@@ -311,6 +342,39 @@ export function mapAddress(raw: ApiAddress): Address {
   };
 }
 
+const STAFF_ROLES = new Set([
+  "owner",
+  "admin",
+  "kitchen",
+  "waiter",
+  "delivery",
+]);
+
+function resolveStaffRole(raw: ApiUser): CustomerProfile["staff_role"] {
+  const memberships = raw.memberships || [];
+  const tenantId = TENANT.restaurantId;
+  const forTenant =
+    memberships.find(
+      (m) =>
+        STAFF_ROLES.has(String(m.role || "").toLowerCase()) &&
+        (tenantId <= 0 || Number(m.restaurant_id) === tenantId)
+    ) ||
+    memberships.find((m) =>
+      STAFF_ROLES.has(String(m.role || "").toLowerCase())
+    ) ||
+    raw.active_restaurant;
+
+  const fromMembership = String(forTenant?.role || "").toLowerCase();
+  if (STAFF_ROLES.has(fromMembership)) {
+    return fromMembership as NonNullable<CustomerProfile["staff_role"]>;
+  }
+  const fromProfile = String(raw.staff_profile?.staff_role || "").toLowerCase();
+  if (STAFF_ROLES.has(fromProfile)) {
+    return fromProfile as NonNullable<CustomerProfile["staff_role"]>;
+  }
+  return null;
+}
+
 export function mapUserToCustomer(raw: ApiUser): CustomerProfile {
   const profile = raw.customer_profile;
   const name =
@@ -319,6 +383,7 @@ export function mapUserToCustomer(raw: ApiUser): CustomerProfile {
     raw.email?.split("@")[0] ||
     "Customer";
   const tier = (profile?.loyalty_tier || "Member") as CustomerProfile["tier"];
+  const staff_role = resolveStaffRole(raw);
   return {
     id: Number(raw.id),
     name,
@@ -329,7 +394,13 @@ export function mapUserToCustomer(raw: ApiUser): CustomerProfile {
     orders_count: Number(profile?.orders_count ?? 0),
     lifetime_spend: Number(profile?.lifetime_spend ?? 0),
     favorites_count: Number(profile?.favorites_count ?? 0),
+    staff_role,
+    membership_role: staff_role,
   };
+}
+
+export function isStaffUser(profile: CustomerProfile | null | undefined): boolean {
+  return Boolean(profile?.staff_role);
 }
 
 function num(v: unknown, fallback = 0): number {
@@ -360,11 +431,13 @@ export function mapOrder(
   return {
     id: Number(raw.id),
     order_number: String(raw.order_number),
-    restaurant_name: String(raw.restaurant_name || "The Foodie's Lounge"),
+    restaurant_name: String(raw.restaurant_name || TENANT.displayName),
     placed_at: String(raw.placed_at),
     estimated_delivery: eta,
     status: raw.status,
     order_type: (raw.order_type as CustomerOrder["order_type"]) || "delivery",
+    table_label: raw.table_label ? String(raw.table_label) : "",
+    placed_by_name: raw.placed_by_name ? String(raw.placed_by_name) : null,
     items: (raw.items || []).map((item) => ({
       menu_item_id: item.menu_item_id ?? item.menu_item,
       item_name: item.item_name,
@@ -394,28 +467,28 @@ export async function fetchMenuCatalog(): Promise<MenuCatalogResponse> {
   return apiFetch<MenuCatalogResponse>("/api/menu/categories/catalog/");
 }
 
-/** Live open / paused status from Postgres via Django. */
-export async function fetchRestaurantStatus(): Promise<RestaurantStatus | null> {
-  const data = await apiFetch<unknown>(`/api/restaurant/?_=${Date.now()}`, {
-    headers: { "Cache-Control": "no-cache" },
-    cache: "no-store",
-  });
-
-  const list = unwrapList<Record<string, unknown>>(data);
-  if (list.length === 0) return null;
-  const raw = list[0];
+function mapRestaurantStatus(raw: Record<string, unknown>): RestaurantStatus {
   const tax = Number(raw.tax_rate ?? 0.16);
   const digital = Number(raw.digital_tax_rate ?? 0.08);
+  const hoursRaw = raw.operating_hours;
+  const operating_hours =
+    hoursRaw && typeof hoursRaw === "object" && !Array.isArray(hoursRaw)
+      ? (hoursRaw as OperatingHours)
+      : undefined;
   return {
     id: Number(raw.id),
-    name: String(raw.name ?? ""),
-    slug: String(raw.slug ?? ""),
+    name: String(raw.name ?? TENANT.displayName),
+    slug: String(raw.slug ?? TENANT.restaurantSlug),
+    description: raw.description ? String(raw.description) : undefined,
     phone: raw.phone ? String(raw.phone) : undefined,
+    email: raw.email ? String(raw.email) : undefined,
     address: raw.address ? String(raw.address) : undefined,
     website: raw.website ? String(raw.website) : undefined,
     facebook_url: raw.facebook_url ? String(raw.facebook_url) : undefined,
     instagram_url: raw.instagram_url ? String(raw.instagram_url) : undefined,
     maps_url: raw.maps_url ? String(raw.maps_url) : undefined,
+    logo_url: raw.logo_url ? String(raw.logo_url) : undefined,
+    operating_hours,
     is_accepting_orders: Boolean(raw.is_accepting_orders),
     delivery_fee: Number(raw.delivery_fee ?? 0),
     min_order_amount: Number(raw.min_order_amount ?? 0),
@@ -423,6 +496,95 @@ export async function fetchRestaurantStatus(): Promise<RestaurantStatus | null> 
     tax_rate: tax > 0 && tax < 1 ? tax : tax / 100,
     digital_tax_rate: digital > 0 && digital < 1 ? digital : digital / 100,
   };
+}
+
+/**
+ * Live open / paused status for the baked tenant only.
+ * Uses slug (or id) — never picks an arbitrary restaurant from a list.
+ */
+export type PaymentMethodsPayload = {
+  methods: import("@/types").PaymentMethod[];
+  details: Partial<
+    Record<
+      import("@/types").PaymentMethod,
+      import("@/types").PaymentMethodDetails
+    >
+  >;
+};
+
+const ALLOWED_PAYMENT_METHODS = new Set([
+  "cod",
+  "jazzcash",
+  "easypaisa",
+  "jazzcash_transfer",
+  "easypaisa_transfer",
+]);
+
+export async function fetchPaymentMethods(): Promise<PaymentMethodsPayload> {
+  const slug = encodeURIComponent(TENANT.restaurantSlug);
+  try {
+    const data = await apiFetch<{
+      methods?: string[];
+      details?: Record<string, import("@/types").PaymentMethodDetails>;
+    }>(`/api/restaurant/${slug}/payment-methods/`);
+    const methods = (data.methods || [])
+      .map(String)
+      .filter((m): m is import("@/types").PaymentMethod =>
+        ALLOWED_PAYMENT_METHODS.has(m)
+      );
+    const details: PaymentMethodsPayload["details"] = {};
+    const rawDetails = data.details || {};
+    for (const method of methods) {
+      const row = rawDetails[method];
+      if (row?.account_number) {
+        details[method] = {
+          account_number: String(row.account_number),
+          account_title: String(row.account_title || ""),
+          label: String(row.label || method),
+        };
+      }
+    }
+    return {
+      methods: methods.length ? methods : ["cod"],
+      details,
+    };
+  } catch {
+    return { methods: ["cod"], details: {} };
+  }
+}
+
+export async function fetchRestaurantStatus(): Promise<RestaurantStatus | null> {
+  const slug = encodeURIComponent(TENANT.restaurantSlug);
+  try {
+    const raw = await apiFetch<Record<string, unknown>>(
+      `/api/restaurant/${slug}/?_=${Date.now()}`,
+      {
+        headers: { "Cache-Control": "no-cache" },
+        cache: "no-store",
+      }
+    );
+    const status = mapRestaurantStatus(raw);
+    if (status.id !== TENANT.restaurantId) {
+      throw new Error(
+        `Tenant mismatch: baked id ${TENANT.restaurantId} vs API id ${status.id}`
+      );
+    }
+    return status;
+  } catch (primary) {
+    // Fallback by primary key if slug route fails (legacy proxies)
+    try {
+      const raw = await apiFetch<Record<string, unknown>>(
+        `/api/restaurant/${TENANT.restaurantId}/?_=${Date.now()}`,
+        {
+          headers: { "Cache-Control": "no-cache" },
+          cache: "no-store",
+        }
+      );
+      return mapRestaurantStatus(raw);
+    } catch {
+      throw primary;
+    }
+  }
 }
 
 // ── Auth ────────────────────────────────────────────────────────────
@@ -436,6 +598,24 @@ export async function login(
     {
       method: "POST",
       body: JSON.stringify({ email, password }),
+    }
+  );
+  await saveTokens(data.access, data.refresh);
+  return data;
+}
+
+/** Exchange a Google ID token for app JWTs. */
+export async function loginWithGoogle(
+  idToken: string
+): Promise<{ access: string; refresh: string }> {
+  const data = await apiFetch<{ access: string; refresh: string }>(
+    "/api/auth/google/",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        id_token: idToken,
+        restaurant_id: TENANT.restaurantId,
+      }),
     }
   );
   await saveTokens(data.access, data.refresh);
@@ -465,8 +645,13 @@ export async function register(input: {
 }
 
 export async function fetchMe(): Promise<CustomerProfile> {
-  const raw = await apiFetch<ApiUser>("/api/auth/users/me/", {}, true);
-  return mapUserToCustomer(raw);
+  try {
+    const raw = await apiFetch<ApiUser>("/api/accounts/me/", {}, true);
+    return mapUserToCustomer(raw);
+  } catch {
+    const raw = await apiFetch<ApiUser>("/api/auth/users/me/", {}, true);
+    return mapUserToCustomer(raw);
+  }
 }
 
 export async function logout(): Promise<void> {
@@ -499,7 +684,7 @@ export async function createAddress(input: {
         ...(input.address_line_2?.trim()
           ? { address_line_2: input.address_line_2.trim() }
           : {}),
-        city: input.city.trim() || "Faisalabad",
+        city: input.city.trim() || "City",
         is_default: input.is_default ?? true,
         latitude: roundCoord(input.latitude),
         longitude: roundCoord(input.longitude),
@@ -533,7 +718,7 @@ export async function guestCheckout(input: {
       ...(input.address_line_2?.trim()
         ? { address_line_2: input.address_line_2.trim() }
         : {}),
-      city: input.city.trim() || "Faisalabad",
+      city: input.city.trim() || "City",
       latitude: roundCoord(input.latitude),
       longitude: roundCoord(input.longitude),
       label: LABEL_TO_API[input.label || "Other"],
@@ -559,18 +744,21 @@ export async function setDefaultAddress(id: number): Promise<Address> {
 // ── Orders & payments ───────────────────────────────────────────────
 
 export async function createOrder(input: {
-  restaurantId: number;
+  /** Ignored — always uses baked TENANT.restaurantId */
+  restaurantId?: number;
   deliveryAddressId: number | null;
   orderType: "delivery" | "pickup";
   specialInstructions?: string;
   tipAmount?: number;
   items: CartItem[];
   paymentMethod: PaymentMethod;
+  transferReference?: string;
+  proofImageUri?: string | null;
 }): Promise<CustomerOrder> {
   // Omit blank optional strings — DRF CharField rejects "" unless allow_blank=True.
   const kitchenNotes = input.specialInstructions?.trim() || "";
   const payload: Record<string, unknown> = {
-    restaurant_id: input.restaurantId,
+    restaurant_id: TENANT.restaurantId,
     order_type: input.orderType,
     tip_amount: input.orderType === "delivery" ? input.tipAmount || 0 : 0,
     items: input.items.map((item) => {
@@ -600,17 +788,44 @@ export async function createOrder(input: {
   );
 
   try {
-    await apiFetch(
-      "/api/payments/initiate/",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          order_id: order.id,
-          method: input.paymentMethod,
-        }),
-      },
-      true
-    );
+    const isTransfer =
+      input.paymentMethod === "jazzcash_transfer" ||
+      input.paymentMethod === "easypaisa_transfer";
+    if (isTransfer && input.proofImageUri) {
+      const form = new FormData();
+      form.append("order_id", String(order.id));
+      form.append("method", input.paymentMethod);
+      if (input.transferReference?.trim()) {
+        form.append("transfer_reference", input.transferReference.trim());
+      }
+      const uri = input.proofImageUri;
+      const name = uri.split("/").pop() || "payment-proof.jpg";
+      const lower = name.toLowerCase();
+      const type = lower.endsWith(".png")
+        ? "image/png"
+        : lower.endsWith(".webp")
+          ? "image/webp"
+          : "image/jpeg";
+      form.append("proof_image", {
+        uri,
+        name,
+        type,
+      } as unknown as Blob);
+      await apiFetch("/api/payments/initiate/", { method: "POST", body: form }, true);
+    } else {
+      const body: Record<string, unknown> = {
+        order_id: order.id,
+        method: input.paymentMethod,
+      };
+      if (isTransfer && input.transferReference?.trim()) {
+        body.transfer_reference = input.transferReference.trim();
+      }
+      await apiFetch(
+        "/api/payments/initiate/",
+        { method: "POST", body: JSON.stringify(body) },
+        true
+      );
+    }
   } catch {
     // Order still placed; payment can be retried / COD fallback at kitchen
   }
@@ -704,6 +919,60 @@ export async function fetchLoyalty(): Promise<LoyaltySummary> {
     favorites_count: Number(raw.favorites_count ?? 0),
     points_per_rupees: Number(raw.points_per_rupees ?? 100),
   };
+}
+
+// ── Staff / Waiter ───────────────────────────────────────────────────
+
+export async function fetchTables(): Promise<RestaurantTable[]> {
+  const data = await apiFetch<unknown>("/api/restaurant/tables/", {}, true);
+  return unwrapList<{
+    id: number;
+    label: string;
+    is_active: boolean;
+    sort_order?: number;
+  }>(data).map((t) => ({
+    id: Number(t.id),
+    label: String(t.label),
+    is_active: Boolean(t.is_active),
+    sort_order: Number(t.sort_order ?? 0),
+  }));
+}
+
+export async function placeWaiterOrder(input: {
+  table_id?: number | null;
+  guest_name?: string;
+  special_instructions?: string;
+  items: Array<{ menu_item_id: number; quantity: number; notes?: string }>;
+}): Promise<CustomerOrder> {
+  const raw = await apiFetch<ApiOrder>(
+    "/api/orders/waiter/",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        table_id: input.table_id ?? null,
+        guest_name: input.guest_name || "",
+        special_instructions: input.special_instructions || "",
+        items: input.items,
+      }),
+    },
+    true
+  );
+  return mapOrder(raw);
+}
+
+export async function updateOrderStatus(
+  orderId: number,
+  status: OrderStatus
+): Promise<CustomerOrder> {
+  const raw = await apiFetch<ApiOrder>(
+    `/api/orders/${orderId}/update_status/`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    },
+    true
+  );
+  return mapOrder(raw);
 }
 
 export { API_BASE };

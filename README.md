@@ -2,6 +2,14 @@
 
 This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
 
+## Per-tenant APK builds (simple)
+
+1. Add the restaurant to [`tenants.json`](./tenants.json) (id + slug from Servora).
+2. Build: `npm run android:tenant -- foodies-lounge`
+3. Upload the APK in **Platform → restaurant → Android guest APK**.
+
+Full guide: [docs/TENANT_APK_BUILD.md](./docs/TENANT_APK_BUILD.md) · list configs: `npm run tenants`
+
 ## Get started
 
 1. Install dependencies

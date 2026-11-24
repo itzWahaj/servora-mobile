@@ -45,6 +45,8 @@ interface OrderState {
     orderType: OrderType;
     specialInstructions?: string;
     tipAmount?: number;
+    transferReference?: string;
+    proofImageUri?: string | null;
   }) => Promise<CustomerOrder>;
   fetchMyOrders: (opts?: { force?: boolean }) => Promise<void>;
   pollActiveOrder: () => Promise<boolean>;
@@ -96,7 +98,10 @@ export const useOrderStore = create<OrderState>((set, get) => ({
             : order.items || [],
       total: order.total || prev?.total || 0,
       restaurant_name:
-        order.restaurant_name || prev?.restaurant_name || "The Foodie's Lounge",
+        order.restaurant_name ||
+        prev?.restaurant_name ||
+        useRestaurantStore.getState().restaurant?.name ||
+        "Restaurant",
     };
     const wasActive = get().activeOrder?.id === merged.id ? get().activeOrder : null;
     const statusChanged = Boolean(
@@ -146,10 +151,15 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     orderType,
     specialInstructions,
     tipAmount,
+    transferReference,
+    proofImageUri,
   }) => {
     const restaurant = useRestaurantStore.getState().restaurant;
     if (!restaurant?.id) {
       throw new Error("Restaurant is unavailable. Pull to refresh and try again.");
+    }
+    if (restaurant.is_accepting_orders === false) {
+      throw new Error("This kitchen is not accepting orders right now.");
     }
     if (!(await getAccessToken())) {
       throw new Error("Sign in to place an order.");
@@ -161,13 +171,15 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     set({ isPlacing: true, error: null });
     try {
       const order = await createOrder({
-        restaurantId: restaurant.id,
+        restaurantId: restaurant.id, // createOrder uses baked TENANT id
         deliveryAddressId: orderType === "delivery" ? address!.id : null,
         orderType,
         specialInstructions,
         tipAmount: tipAmount || 0,
         items,
         paymentMethod,
+        transferReference,
+        proofImageUri,
       });
       set({
         activeOrder: order,

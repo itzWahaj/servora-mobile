@@ -34,6 +34,7 @@ import {
   Navigation,
 } from "lucide-react-native";
 import * as Location from "expo-location";
+import * as ImagePicker from "expo-image-picker";
 import { useCartStore } from "@/stores/useCartStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useOrderStore } from "@/stores/useOrderStore";
@@ -43,15 +44,37 @@ import { formatGeocodedAddress } from "@/lib/formatGeocodedAddress";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
+import { ScreenHeader } from "@/components/ScreenHeader";
 import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
 import { resolveMenuImageUrl } from "@/lib/menuImages";
+import { cityFromAddress } from "@/lib/restaurantDisplay";
 import {
   CartItem,
   CartItemModifier,
-  GuestDeliveryDraft,
   MenuItem,
   PaymentMethod,
 } from "@/types";
+
+function isTransferMethod(method: PaymentMethod): boolean {
+  return method === "jazzcash_transfer" || method === "easypaisa_transfer";
+}
+
+function paymentMethodLabel(method: PaymentMethod): string {
+  switch (method) {
+    case "cod":
+      return "Cash on Delivery";
+    case "jazzcash":
+      return "JazzCash Mobile";
+    case "easypaisa":
+      return "EasyPaisa";
+    case "jazzcash_transfer":
+      return "JazzCash Transfer";
+    case "easypaisa_transfer":
+      return "EasyPaisa Transfer";
+    default:
+      return method;
+  }
+}
 
 const TIP_PRESETS = [0, 50, 100, 150];
 
@@ -82,33 +105,33 @@ const PAYMENT_OPTIONS: {
     hint: "Pay via JazzCash wallet / mobile account",
     Icon: Smartphone,
   },
+  {
+    id: "easypaisa",
+    label: "EasyPaisa",
+    hint: "Pay via EasyPaisa mobile account",
+    Icon: Smartphone,
+  },
+  {
+    id: "jazzcash_transfer",
+    label: "JazzCash Transfer",
+    hint: "Send to the restaurant’s JazzCash number",
+    Icon: Smartphone,
+  },
+  {
+    id: "easypaisa_transfer",
+    label: "EasyPaisa Transfer",
+    hint: "Send to the restaurant’s EasyPaisa number",
+    Icon: Smartphone,
+  },
 ];
 
-/** Clearance so checkout CTA sits above the floating tab bar */
-const TAB_BAR_CONTENT = 68;
-
-/** Pakistani mobile: 03 followed by 9 digits (11 total) */
-const PK_MOBILE_RE = /^03\d{9}$/;
-
-function normalizePkMobile(raw: string): string {
-  let digits = raw.replace(/\D/g, "");
-  if (digits.startsWith("92") && digits.length >= 12) {
-    digits = `0${digits.slice(2)}`;
-  }
-  if (digits.length === 10 && digits.startsWith("3")) {
-    digits = `0${digits}`;
-  }
-  return digits.slice(0, 11);
-}
-
-function isValidPkMobile(raw: string): boolean {
-  return PK_MOBILE_RE.test(normalizePkMobile(raw));
-}
+/** Clearance so checkout CTA clears the right tab rail */
+const TAB_RAIL_CLEARANCE = 0;
 
 export default function CartScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const tabClearance = TAB_BAR_CONTENT + Math.max(insets.bottom, 10);
+  const tabClearance = Math.max(insets.bottom, 12);
   const {
     items,
     updateQuantity,
@@ -125,16 +148,18 @@ export default function CartScreen() {
     meetsMinOrder,
   } = useCartStore();
 
-  const customer = useAuthStore((s) => s.customer);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const addresses = useAuthStore((s) => s.addresses);
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
   const addAddress = useAuthStore((s) => s.addAddress);
-  const ensureGuestCheckout = useAuthStore((s) => s.ensureGuestCheckout);
   const placeOrder = useOrderStore((s) => s.placeOrder);
   const isPlacing = useOrderStore((s) => s.isPlacing);
   const isAcceptingOrders = useRestaurantStore((s) => s.isAcceptingOrders);
   const restaurant = useRestaurantStore((s) => s.restaurant);
+  const paymentMethods = useRestaurantStore((s) => s.paymentMethods);
+  const paymentMethodDetails = useRestaurantStore(
+    (s) => s.paymentMethodDetails
+  );
   const fetchStoreStatus = useRestaurantStore((s) => s.fetchStatus);
   const categories = useMenuStore((s) => s.categories);
   const menuItems = useMenuStore((s) => s.menuItems);
@@ -148,12 +173,23 @@ export default function CartScreen() {
 
   const [step, setStep] = useState<CheckoutStep>("cart");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cod");
+  const [transferReference, setTransferReference] = useState("");
+  const [proofImageUri, setProofImageUri] = useState<string | null>(null);
+  useEffect(() => {
+    if (!paymentMethods.includes(paymentMethod)) {
+      setPaymentMethod(paymentMethods[0] || "cod");
+    }
+  }, [paymentMethods, paymentMethod]);
+  useEffect(() => {
+    if (!isTransferMethod(paymentMethod)) {
+      setTransferReference("");
+      setProofImageUri(null);
+    }
+  }, [paymentMethod]);
   const [voucherCode, setVoucherCode] = useState("");
   const [orderExpanded, setOrderExpanded] = useState(true);
-  const [guestName, setGuestName] = useState("");
-  const [guestPhone, setGuestPhone] = useState("");
   const [guestStreet, setGuestStreet] = useState("");
-  const [guestCity, setGuestCity] = useState("Faisalabad");
+  const [guestCity, setGuestCity] = useState("");
   const [guestLat, setGuestLat] = useState<number | null>(null);
   const [guestLng, setGuestLng] = useState<number | null>(null);
   const [locating, setLocating] = useState(false);
@@ -232,6 +268,11 @@ export default function CartScreen() {
   const minOrder = getMinOrderAmount();
   const belowMin = !meetsMinOrder();
   const etaMins = restaurant?.estimated_delivery_minutes ?? 30;
+  const defaultCity = cityFromAddress(restaurant?.address);
+
+  useEffect(() => {
+    if (!guestCity && defaultCity) setGuestCity(defaultCity);
+  }, [defaultCity, guestCity]);
   const stepIndex = STEPS.findIndex((s) => s.id === step);
 
   const upsells = useMemo(() => {
@@ -254,25 +295,13 @@ export default function CartScreen() {
     showAlert("No active voucher matches that code.", "Voucher");
   };
 
-  const guestDraftValid = () =>
-    guestName.trim().length >= 2 &&
-    isValidPkMobile(guestPhone) &&
-    guestStreet.trim().length >= 5 &&
-    guestCity.trim().length >= 2;
-
-  const buildGuestDraft = (): GuestDeliveryDraft => ({
-    full_name: guestName.trim(),
-    phone: normalizePkMobile(guestPhone),
-    address_line_1: guestStreet.trim(),
-    city: guestCity.trim() || "Faisalabad",
-    latitude: guestLat,
-    longitude: guestLng,
-  });
+  const newAddressValid = () =>
+    guestStreet.trim().length >= 5 && guestCity.trim().length >= 2;
 
   const canContinueFromDelivery = () => {
     if (orderType !== "delivery") return true;
     if (selectedAddress && !showAddressForm) return true;
-    return guestDraftValid();
+    return newAddressValid();
   };
 
   const useDeviceLocation = async () => {
@@ -344,33 +373,26 @@ export default function CartScreen() {
           setStep("payment");
           return;
         }
-        if (!guestDraftValid()) {
-          const phoneOk = isValidPkMobile(guestPhone);
+        if (!newAddressValid()) {
           showAlert(
-            !phoneOk && guestPhone.trim()
-              ? "Phone must be 11 digits starting with 03 (e.g. 03xxxxxxxxx)."
-              : "Enter your name, a valid 03xxxxxxxxx phone, and delivery street address to continue — no account needed.",
+            "Enter a street address and city to continue.",
             "Delivery details"
           );
           setShowAddressForm(true);
           return;
         }
-        // Guests continue with draft; account is created at place-order.
-        // Signed-in users save address now.
-        if (customer) {
-          try {
-            await addAddress({
-              label: "Other",
-              address_line_1: guestStreet.trim(),
-              city: guestCity.trim() || "Faisalabad",
-              latitude: guestLat,
-              longitude: guestLng,
-            });
-            setShowAddressForm(false);
-          } catch (e) {
-            showAlert(errorMessage(e, "Could not save address"), "Address");
-            return;
-          }
+        try {
+          await addAddress({
+            label: "Other",
+            address_line_1: guestStreet.trim(),
+            city: guestCity.trim() || defaultCity || "City",
+            latitude: guestLat,
+            longitude: guestLng,
+          });
+          setShowAddressForm(false);
+        } catch (e) {
+          showAlert(errorMessage(e, "Could not save address"), "Address");
+          return;
         }
       }
       setStep("payment");
@@ -410,18 +432,14 @@ export default function CartScreen() {
     try {
       let address = selectedAddress;
       if (orderType === "delivery") {
-        if ((!address || showAddressForm) && guestDraftValid()) {
-          if (customer) {
-            address = await addAddress({
-              label: "Other",
-              address_line_1: guestStreet.trim(),
-              city: guestCity.trim() || "Faisalabad",
-              latitude: guestLat,
-              longitude: guestLng,
-            });
-          } else {
-            address = await ensureGuestCheckout(buildGuestDraft());
-          }
+        if ((!address || showAddressForm) && newAddressValid()) {
+          address = await addAddress({
+            label: "Other",
+            address_line_1: guestStreet.trim(),
+            city: guestCity.trim() || defaultCity || "City",
+            latitude: guestLat,
+            longitude: guestLng,
+          });
         }
         if (!address?.id) {
           showAlert(
@@ -441,6 +459,10 @@ export default function CartScreen() {
         orderType,
         specialInstructions: kitchenNotes.trim(),
         tipAmount: tip,
+        transferReference: isTransferMethod(paymentMethod)
+          ? transferReference.trim()
+          : undefined,
+        proofImageUri: isTransferMethod(paymentMethod) ? proofImageUri : null,
       });
       clearCart();
       router.push("/orders");
@@ -452,6 +474,7 @@ export default function CartScreen() {
   if (items.length === 0) {
     return (
       <SafeAreaView style={styles.emptyContainer} edges={["top"]}>
+        <ScreenHeader title="Your Cart" subtitle="Add something delicious" />
         <View style={styles.emptyCard}>
           <View style={styles.emptyIconBg}>
             <ShoppingBag size={40} color="#3A2018" />
@@ -584,34 +607,32 @@ export default function CartScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          {step !== "cart" ? (
+      <ScreenHeader
+        title={
+          step === "cart"
+            ? "Your Cart"
+            : step === "delivery"
+              ? "Delivery"
+              : step === "payment"
+                ? "Payment"
+                : "Review"
+        }
+        subtitle={`Step ${stepIndex + 1} of ${STEPS.length}`}
+        left={
+          step !== "cart" ? (
             <Pressable style={styles.backBtn} onPress={goBack} hitSlop={8}>
               <ChevronLeft size={20} color="#3A2018" />
             </Pressable>
-          ) : null}
-          <View>
-            <Text style={styles.headerTitle}>
-              {step === "cart"
-                ? "Your Cart"
-                : step === "delivery"
-                  ? "Delivery details"
-                  : step === "payment"
-                    ? "Payment"
-                    : "Review order"}
-            </Text>
-            <Text style={styles.headerSub}>
-              Step {stepIndex + 1} of {STEPS.length}
-            </Text>
-          </View>
-        </View>
-        {step === "cart" ? (
-          <Pressable onPress={clearCart}>
-            <Text style={styles.clearText}>Clear</Text>
-          </Pressable>
-        ) : null}
-      </View>
+          ) : undefined
+        }
+        right={
+          step === "cart" ? (
+            <Pressable onPress={clearCart} style={styles.clearBtn}>
+              <Text style={styles.clearText}>Clear</Text>
+            </Pressable>
+          ) : undefined
+        }
+      />
 
       {/* Step progress */}
       <View style={styles.stepper}>
@@ -816,9 +837,7 @@ export default function CartScreen() {
                 ) : (
                   <>
                     <Text style={styles.sectionHint}>
-                      {customer
-                        ? "Enter where we should deliver this order."
-                        : "Order as guest — no account required."}
+                      Enter where we should deliver this order.
                     </Text>
                     <Pressable
                       style={styles.locationBtn}
@@ -836,39 +855,6 @@ export default function CartScreen() {
                           : "Use my current location"}
                       </Text>
                     </Pressable>
-                    {!customer ? (
-                      <>
-                        <TextInput
-                          placeholder="Your name"
-                          placeholderTextColor="#806D63"
-                          value={guestName}
-                          onChangeText={setGuestName}
-                          style={styles.addrInput}
-                        />
-                        <TextInput
-                          placeholder="Phone 03xxxxxxxxx"
-                          placeholderTextColor="#806D63"
-                          value={guestPhone}
-                          onChangeText={(t) =>
-                            setGuestPhone(normalizePkMobile(t))
-                          }
-                          keyboardType="phone-pad"
-                          maxLength={11}
-                          style={[
-                            styles.addrInput,
-                            guestPhone.length > 0 &&
-                              !isValidPkMobile(guestPhone) &&
-                              styles.addrInputError,
-                          ]}
-                        />
-                        {guestPhone.length > 0 &&
-                        !isValidPkMobile(guestPhone) ? (
-                          <Text style={styles.fieldError}>
-                            Use format 03######### (11 digits)
-                          </Text>
-                        ) : null}
-                      </>
-                    ) : null}
                     <TextInput
                       placeholder="Street address / landmark"
                       placeholderTextColor="#806D63"
@@ -918,8 +904,7 @@ export default function CartScreen() {
                   <Text style={styles.cardTitle}>Pickup at lounge</Text>
                 </View>
                 <Text style={styles.addressDetail}>
-                  {restaurant?.address ||
-                    "Main D Ground Near Baba Tikka, Faisalabad"}
+                  {restaurant?.address || "Pickup address coming soon"}
                 </Text>
                 <Text style={styles.deliveryEstimate}>
                   Ready in ~{Math.max(15, Math.round(etaMins * 0.6))} minutes
@@ -982,7 +967,9 @@ export default function CartScreen() {
                 Choose how you want to pay for this order
               </Text>
               <View style={styles.paymentOptions}>
-                {PAYMENT_OPTIONS.map(({ id, label, hint, Icon }) => {
+                {PAYMENT_OPTIONS.filter((opt) =>
+                  paymentMethods.includes(opt.id)
+                ).map(({ id, label, hint, Icon }) => {
                   const active = paymentMethod === id;
                   return (
                     <Pressable
@@ -1021,6 +1008,83 @@ export default function CartScreen() {
                 })}
               </View>
             </View>
+
+            {isTransferMethod(paymentMethod) ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Send payment</Text>
+                <Text style={styles.sectionHint}>
+                  Transfer the order total, then optionally add your TID and a
+                  screenshot. The restaurant confirms when money arrives.
+                </Text>
+                {paymentMethodDetails[paymentMethod] ? (
+                  <View style={styles.transferBox}>
+                    <Text style={styles.transferLabel}>
+                      {paymentMethodDetails[paymentMethod]?.label} number
+                    </Text>
+                    <Text style={styles.transferNumber}>
+                      {paymentMethodDetails[paymentMethod]?.account_number}
+                    </Text>
+                    {paymentMethodDetails[paymentMethod]?.account_title ? (
+                      <Text style={styles.transferTitle}>
+                        {paymentMethodDetails[paymentMethod]?.account_title}
+                      </Text>
+                    ) : null}
+                    <Text style={styles.transferAmount}>
+                      Amount due: Rs. {grandTotal}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={styles.sectionHint}>
+                    Account details unavailable. Choose another method or ask
+                    the restaurant.
+                  </Text>
+                )}
+                <Text style={[styles.sectionHint, { marginTop: 12 }]}>
+                  Transfer reference / TID (optional)
+                </Text>
+                <TextInput
+                  placeholder="e.g. 1234567890"
+                  placeholderTextColor="#806D63"
+                  value={transferReference}
+                  onChangeText={setTransferReference}
+                  style={styles.voucherInput}
+                  autoCapitalize="characters"
+                />
+                <Pressable
+                  style={[styles.applyBtn, { marginTop: 12, alignSelf: "flex-start" }]}
+                  onPress={async () => {
+                    const perm =
+                      await ImagePicker.requestMediaLibraryPermissionsAsync();
+                    if (!perm.granted) {
+                      showAlert(
+                        "Allow photo access to attach a payment screenshot.",
+                        "Permission needed"
+                      );
+                      return;
+                    }
+                    const result = await ImagePicker.launchImageLibraryAsync({
+                      mediaTypes: ["images"],
+                      quality: 0.7,
+                    });
+                    if (!result.canceled && result.assets?.[0]?.uri) {
+                      setProofImageUri(result.assets[0].uri);
+                    }
+                  }}
+                >
+                  <Text style={styles.applyBtnText}>
+                    {proofImageUri
+                      ? "Change screenshot"
+                      : "Attach screenshot (optional)"}
+                  </Text>
+                </Pressable>
+                {proofImageUri ? (
+                  <Image
+                    source={{ uri: proofImageUri }}
+                    style={styles.proofPreview}
+                  />
+                ) : null}
+              </View>
+            ) : null}
 
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Voucher / Promo Code</Text>
@@ -1110,10 +1174,7 @@ export default function CartScreen() {
                 <Text style={styles.billLabel}>Payment</Text>
                 <Pressable onPress={() => setStep("payment")}>
                   <Text style={styles.summaryValueLink}>
-                    {paymentMethod === "cod"
-                      ? "Cash on Delivery"
-                      : "JazzCash Mobile"}{" "}
-                    · Change
+                    {paymentMethodLabel(paymentMethod)} · Change
                   </Text>
                 </Pressable>
               </View>
@@ -1132,7 +1193,10 @@ export default function CartScreen() {
       </ScrollView>
 
       <View
-        style={[styles.bottomBarWrap, { marginBottom: tabClearance }]}
+        style={[
+          styles.bottomBarWrap,
+          { marginBottom: Math.max(tabClearance, 72) },
+        ]}
       >
         <View style={styles.bottomBar}>
           <View style={styles.bottomTotalBlock}>
@@ -1231,26 +1295,20 @@ export default function CartScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#FFFCF7" },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    borderBottomWidth: 1,
-    borderBottomColor: "#E9DED5",
-  },
-  headerLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
   backBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
+    width: 34,
+    height: 34,
+    borderRadius: 12,
     backgroundColor: "#F5EDE4",
     alignItems: "center",
     justifyContent: "center",
   },
-  headerTitle: { fontSize: 17, fontWeight: "900", color: "#3A2018" },
-  headerSub: { fontSize: 10, fontWeight: "600", color: "#806D63", marginTop: 1 },
+  clearBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: "rgba(217, 54, 43, 0.1)",
+  },
   clearText: { fontSize: 12, fontWeight: "700", color: "#D9362B" },
   stepper: {
     flexDirection: "row",
@@ -1532,6 +1590,34 @@ const styles = StyleSheet.create({
   },
   applyBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 12 },
   paymentOptions: { gap: 10, marginTop: 4 },
+  transferBox: {
+    marginTop: 10,
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    padding: 14,
+    gap: 4,
+  },
+  transferLabel: { fontSize: 11, fontWeight: "700", color: "#806D63" },
+  transferNumber: {
+    fontSize: 20,
+    fontWeight: "900",
+    color: "#3A2018",
+    letterSpacing: 0.5,
+  },
+  transferTitle: { fontSize: 12, fontWeight: "600", color: "#2B1A15" },
+  transferAmount: {
+    marginTop: 6,
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#D9A51C",
+  },
+  proofPreview: {
+    marginTop: 12,
+    width: "100%",
+    height: 160,
+    borderRadius: 14,
+    backgroundColor: "#F5EDE4",
+  },
   payOption: {
     flexDirection: "row",
     alignItems: "center",

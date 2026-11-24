@@ -24,11 +24,13 @@ import {
   ExternalLink,
 } from "lucide-react-native";
 import { useOrderStore } from "@/stores/useOrderStore";
-import { useAuthStore } from "@/stores/useAuthStore";
 import { useEtaCountdown } from "@/hooks/useEtaCountdown";
 import { useOrderLiveSync } from "@/hooks/useOrderLiveSync";
 import { errorMessage, showAlert } from "@/stores/useAlertStore";
 import { mapsQueryFromAddress, openInMaps } from "@/lib/openInMaps";
+import { ScreenHeader } from "@/components/ScreenHeader";
+import { TENANT } from "@/constants/tenant";
+import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { OrderStatus, CustomerOrder } from "@/types";
 
 function liveLabel(
@@ -172,9 +174,12 @@ function ActiveOrderCard({
 
   const currentStepIdx = getStepIndex(order.status);
 
+  const restaurantName =
+    useRestaurantStore.getState().restaurant?.name || TENANT.displayName;
+
   const shareOrder = () => {
     void Share.share({
-      message: `Tracking my Foodie's Lounge order ${order.order_number} — status: ${order.status.replace(/_/g, " ")}. ETA ${eta.label}.`,
+      message: `Tracking my ${restaurantName} order ${order.order_number} — status: ${order.status.replace(/_/g, " ")}. ETA ${eta.label}.`,
     });
   };
 
@@ -331,7 +336,6 @@ function ActiveOrderCard({
 
 export default function OrdersScreen() {
   const router = useRouter();
-  const customer = useAuthStore((s) => s.customer);
   const activeOrder = useOrderStore((s) => s.activeOrder);
   const pastOrders = useOrderStore((s) => s.pastOrders);
   const isLoading = useOrderStore((s) => s.isLoading);
@@ -359,50 +363,26 @@ export default function OrdersScreen() {
     router.push("/cart");
   };
 
-  if (!customer) {
-    return (
-      <SafeAreaView style={styles.safeArea} edges={["top"]}>
-        <View style={styles.header}>
-          <Text style={styles.headerTitle}>Order Tracking & History</Text>
-        </View>
-        <View style={styles.noActiveCard}>
-          <Clock size={32} color="#D9A51C" />
-          <Text style={styles.noActiveTitle}>Sign in to track orders</Text>
-          <Text style={styles.noActiveSub}>
-            Live kitchen updates, countdown ETA, and one-tap reorder live here.
-          </Text>
-          <Pressable
-            style={styles.orderNowBtn}
-            onPress={() => router.push("/profile")}
-          >
-            <Text style={styles.orderNowBtnText}>Go to Profile</Text>
-          </Pressable>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <View style={styles.header}>
-        <View style={styles.headerRow}>
-          <Text style={styles.headerTitle}>Order Tracking & History</Text>
-          {customer ? (
-            <View style={styles.liveChip}>
-              <View
-                style={[
-                  styles.liveChipDot,
-                  liveStatus === "live" && styles.pulsingDotLive,
-                  liveStatus === "offline" && styles.pulsingDotOffline,
-                  (liveStatus === "connecting" || liveStatus === "polling") &&
-                    styles.pulsingDotBusy,
-                ]}
-              />
-              <Text style={styles.liveChipText}>{liveLabel(liveStatus)}</Text>
-            </View>
-          ) : null}
-        </View>
-      </View>
+      <ScreenHeader
+        title="Orders"
+        subtitle="Live kitchen updates"
+        right={
+          <View style={styles.liveChip}>
+            <View
+              style={[
+                styles.liveChipDot,
+                liveStatus === "live" && styles.pulsingDotLive,
+                liveStatus === "offline" && styles.pulsingDotOffline,
+                (liveStatus === "connecting" || liveStatus === "polling") &&
+                  styles.pulsingDotBusy,
+              ]}
+            />
+            <Text style={styles.liveChipText}>{liveLabel(liveStatus)}</Text>
+          </View>
+        }
+      />
 
       <ScrollView
         style={styles.scroll}
@@ -521,19 +501,6 @@ export default function OrdersScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#FFFCF7" },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#E9DED5",
-  },
-  headerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-  },
-  headerTitle: { fontSize: 18, fontWeight: "900", color: "#3A2018", flex: 1 },
   liveChip: {
     flexDirection: "row",
     alignItems: "center",
@@ -558,7 +525,7 @@ const styles = StyleSheet.create({
   pulsingDotOffline: { backgroundColor: "#D9362B" },
   pulsingDotBusy: { backgroundColor: "#D9A51C" },
   scroll: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 110, gap: 16 },
+  scrollContent: { padding: 16, paddingBottom: 100, gap: 16 },
   activeOrderCard: {
     backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",

@@ -1,4 +1,5 @@
 import { getAccessToken } from "@/lib/api";
+import { TENANT } from "@/constants/tenant";
 
 type SocketHandlers = {
   onMessage: (data: { type?: string; order?: unknown }) => void;
@@ -6,9 +7,7 @@ type SocketHandlers = {
 };
 
 function wsBaseFromApi(): string {
-  const http =
-    process.env.EXPO_PUBLIC_MENU_API_URL?.replace(/\/$/, "") ||
-    "http://187.53.140.138:8003";
+  const http = TENANT.apiBaseUrl;
   if (http.startsWith("https://")) return http.replace("https://", "wss://");
   return http.replace("http://", "ws://");
 }

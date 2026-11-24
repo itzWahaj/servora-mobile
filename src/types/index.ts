@@ -7,9 +7,22 @@ export type OrderStatus =
   | "delivered"
   | "cancelled";
 
-export type OrderType = "delivery" | "pickup";
+export type OrderType = "delivery" | "pickup" | "dine_in";
 
-export type PaymentMethod = "cod" | "jazzcash" | "easypaisa" | "stripe";
+export type StaffAppRole = "kitchen" | "waiter" | "admin" | "owner" | "delivery";
+
+export type PaymentMethod =
+  | "cod"
+  | "jazzcash"
+  | "easypaisa"
+  | "jazzcash_transfer"
+  | "easypaisa_transfer";
+
+export type PaymentMethodDetails = {
+  account_number: string;
+  account_title: string;
+  label: string;
+};
 
 export interface ItemModifier {
   id: number;
@@ -93,6 +106,16 @@ export interface CustomerProfile {
   orders_count?: number;
   lifetime_spend?: number;
   favorites_count?: number;
+  /** Set when user has restaurant staff membership / staff_profile */
+  staff_role?: StaffAppRole | null;
+  membership_role?: string | null;
+}
+
+export interface RestaurantTable {
+  id: number;
+  label: string;
+  is_active: boolean;
+  sort_order: number;
 }
 
 export interface LoyaltySummary {
@@ -117,6 +140,8 @@ export interface CustomerOrder {
   estimated_delivery: string;
   status: OrderStatus;
   order_type: OrderType;
+  table_label?: string;
+  placed_by_name?: string | null;
   items: {
     menu_item_id?: number;
     item_name: string;

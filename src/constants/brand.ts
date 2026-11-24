@@ -1,14 +1,17 @@
-/** The Foodie's Lounge — public brand links & identity */
+/**
+ * Servora platform fallbacks — NOT restaurant-specific copy.
+ * Prefer live restaurant fields from the API / TENANT bake-ins.
+ */
 export const BRAND = {
-  name: "The Foodie's Lounge",
-  shortName: "Foodie's Lounge",
-  phone: "+92 322 6700396",
-  phoneAlt: "+92 332 1600507",
-  email: "thefoodieslounge1@gmail.com",
-  address: "Main D Ground Near Baba Tikka, Faisalabad, Pakistan, 38000",
-  hours: "12 PM – 3 AM",
-  website: "https://www.facebook.com/thefoodieslounge/",
-  facebookUrl: "https://www.facebook.com/thefoodieslounge/",
-  instagramUrl: "https://www.instagram.com/thefoodieslounge/",
-  instagramHandle: "@THEFOODIESLOUNGE",
+  name: "Servora",
+  shortName: "Servora",
+  phone: "",
+  phoneAlt: "",
+  email: "",
+  address: "",
+  hours: "",
+  website: "",
+  facebookUrl: "",
+  instagramUrl: "",
+  instagramHandle: "",
 } as const;

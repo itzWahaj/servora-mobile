@@ -24,10 +24,16 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { BRAND } from '@/constants/brand';
+import { TENANT } from '@/constants/tenant';
+import { getBakedTenantLogo, getTenantLogo } from '@/constants/tenantLogo';
+import {
+  cityFromAddress,
+  formatOperatingHours,
+} from '@/lib/restaurantDisplay';
+import { useRestaurantStore } from '@/stores/useRestaurantStore';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
-const brandLogo = require('@/assets/images/logo.jpg');
+const bakedLogo = getBakedTenantLogo();
 
 const HOLD_MS = 1800;
 const EXIT_MS = 700;
@@ -141,6 +147,13 @@ function ShimmerBar() {
  * Covers tabs / home until exit animation finishes, then unmounts.
  */
 export function AnimatedSplashOverlay() {
+  const restaurant = useRestaurantStore((s) => s.restaurant);
+  const brandLogo = restaurant?.logo_url
+    ? getTenantLogo(restaurant.logo_url)
+    : bakedLogo;
+  const displayName = restaurant?.name || TENANT.displayName;
+  const city = cityFromAddress(restaurant?.address);
+  const hours = formatOperatingHours(restaurant?.operating_hours);
   const [phase, setPhase] = useState<'boot' | 'show' | 'exit' | 'done'>('boot');
   const exit = useSharedValue(0);
   const logoScale = useSharedValue(0.72);
@@ -271,24 +284,28 @@ export function AnimatedSplashOverlay() {
                 entering={FadeInUp.delay(180).duration(520).springify().damping(16)}
                 style={styles.brandName}
               >
-                {BRAND.name}
+                {displayName}
               </Animated.Text>
 
-              <Animated.View
-                entering={FadeIn.delay(320).duration(500)}
-                style={styles.accentRow}
-              >
-                <View style={styles.accentLine} />
-                <Text style={styles.tagline}>Faisalabad</Text>
-                <View style={styles.accentLine} />
-              </Animated.View>
+              {city ? (
+                <Animated.View
+                  entering={FadeIn.delay(320).duration(500)}
+                  style={styles.accentRow}
+                >
+                  <View style={styles.accentLine} />
+                  <Text style={styles.tagline}>{city}</Text>
+                  <View style={styles.accentLine} />
+                </Animated.View>
+              ) : null}
 
-              <Animated.Text
-                entering={FadeInDown.delay(420).duration(480)}
-                style={styles.hours}
-              >
-                {BRAND.hours}
-              </Animated.Text>
+              {hours ? (
+                <Animated.Text
+                  entering={FadeInDown.delay(420).duration(480)}
+                  style={styles.hours}
+                >
+                  {hours}
+                </Animated.Text>
+              ) : null}
 
               <Animated.View
                 entering={FadeIn.delay(560).duration(500)}

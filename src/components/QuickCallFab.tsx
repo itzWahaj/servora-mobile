@@ -1,27 +1,41 @@
 import React from "react";
-import { Pressable, StyleSheet, Linking, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { Phone } from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
-import { useCartStore } from "@/stores/useCartStore";
-import { BRAND } from "@/constants/brand";
+import { TENANT } from "@/constants/tenant";
+import {
+  parsePhoneNumbers,
+  useCallRestaurant,
+} from "@/components/CallRestaurantModal";
 
-/** Floating “call the lounge” action — common on restaurant apps. */
+export { parsePhoneNumbers };
+
+/** Floating call action — shown on every tab, off the bottom-center dial. */
 export function QuickCallFab() {
-  const phone = useRestaurantStore((s) => s.restaurant?.phone) || BRAND.phone;
-  const itemCount = useCartStore((s) => s.getItemCount());
+  const insets = useSafeAreaInsets();
+  const restaurant = useRestaurantStore((s) => s.restaurant);
+  const phone = restaurant?.phone?.trim() || "";
+  const { startCall, modal } = useCallRestaurant(
+    phone,
+    restaurant?.name || TENANT.displayName
+  );
+
+  if (!phone) return null;
 
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.wrap, itemCount > 0 && styles.wrapRaised]}
+      style={[styles.wrap, { bottom: Math.max(insets.bottom, 14) + 4 }]}
     >
       <Pressable
         style={styles.fab}
-        onPress={() => Linking.openURL(`tel:${phone}`)}
+        onPress={startCall}
         accessibilityLabel="Call restaurant"
       >
         <Phone size={20} color="#FFFFFF" strokeWidth={2.5} />
       </Pressable>
+      {modal}
     </View>
   );
 }
@@ -30,11 +44,7 @@ const styles = StyleSheet.create({
   wrap: {
     position: "absolute",
     right: 16,
-    bottom: 100,
-    zIndex: 40,
-  },
-  wrapRaised: {
-    bottom: 168,
+    zIndex: 45,
   },
   fab: {
     width: 52,

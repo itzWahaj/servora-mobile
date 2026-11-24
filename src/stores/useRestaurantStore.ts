@@ -1,8 +1,15 @@
 import { create } from "zustand";
-import { fetchRestaurantStatus, type RestaurantStatus } from "@/lib/api";
+import {
+  fetchPaymentMethods,
+  fetchRestaurantStatus,
+  type RestaurantStatus,
+} from "@/lib/api";
+import type { PaymentMethod, PaymentMethodDetails } from "@/types";
 
 interface RestaurantState {
   restaurant: RestaurantStatus | null;
+  paymentMethods: PaymentMethod[];
+  paymentMethodDetails: Partial<Record<PaymentMethod, PaymentMethodDetails>>;
   isLoading: boolean;
   error: string | null;
   lastFetchedAt: number | null;
@@ -13,6 +20,8 @@ interface RestaurantState {
 
 export const useRestaurantStore = create<RestaurantState>((set, get) => ({
   restaurant: null,
+  paymentMethods: ["cod"],
+  paymentMethodDetails: {},
   isLoading: false,
   error: null,
   lastFetchedAt: null,
@@ -32,9 +41,14 @@ export const useRestaurantStore = create<RestaurantState>((set, get) => ({
 
     set({ isLoading: true, error: null });
     try {
-      const restaurant = await fetchRestaurantStatus();
+      const [restaurant, payments] = await Promise.all([
+        fetchRestaurantStatus(),
+        fetchPaymentMethods(),
+      ]);
       set({
         restaurant,
+        paymentMethods: payments.methods,
+        paymentMethodDetails: payments.details,
         isAcceptingOrders: restaurant?.is_accepting_orders ?? null,
         isLoading: false,
         error: null,

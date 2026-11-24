@@ -6,13 +6,19 @@ import {
   Text,
   View,
 } from "react-native";
-import { useAlertStore } from "@/stores/useAlertStore";
+import { useAlertStore, type AlertAction } from "@/stores/useAlertStore";
 
 export default function AppAlert() {
   const visible = useAlertStore((s) => s.visible);
   const title = useAlertStore((s) => s.title);
   const message = useAlertStore((s) => s.message);
+  const actions = useAlertStore((s) => s.actions);
   const hide = useAlertStore((s) => s.hide);
+
+  const onAction = (action: AlertAction) => {
+    if (action.onPress) action.onPress();
+    else hide();
+  };
 
   return (
     <Modal
@@ -28,16 +34,41 @@ export default function AppAlert() {
           <View style={styles.accentBar} />
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.message}>{message}</Text>
-          <Pressable
-            onPress={hide}
-            style={({ pressed }) => [
-              styles.button,
-              pressed && styles.buttonPressed,
+          <View
+            style={[
+              styles.actions,
+              actions.length > 1 && styles.actionsRow,
             ]}
-            accessibilityRole="button"
           >
-            <Text style={styles.buttonText}>OK</Text>
-          </Pressable>
+            {actions.map((action) => {
+              const variant = action.variant ?? "primary";
+              return (
+                <Pressable
+                  key={action.label}
+                  onPress={() => onAction(action)}
+                  style={({ pressed }) => [
+                    styles.button,
+                    actions.length > 1 && styles.buttonFlex,
+                    variant === "ghost" && styles.buttonGhost,
+                    variant === "danger" && styles.buttonDanger,
+                    variant === "primary" && styles.buttonPrimary,
+                    pressed && styles.buttonPressed,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Text
+                    style={[
+                      styles.buttonText,
+                      variant === "ghost" && styles.buttonTextGhost,
+                      variant === "danger" && styles.buttonTextDanger,
+                    ]}
+                  >
+                    {action.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       </View>
     </Modal>
@@ -90,21 +121,45 @@ const styles = StyleSheet.create({
     color: "#806D63",
     marginBottom: 20,
   },
+  actions: {
+    gap: 10,
+  },
+  actionsRow: {
+    flexDirection: "row",
+  },
   button: {
-    alignSelf: "stretch",
-    backgroundColor: "#3A2018",
     borderRadius: 14,
     paddingVertical: 13,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  buttonFlex: {
+    flex: 1,
+  },
+  buttonPrimary: {
+    backgroundColor: "#3A2018",
+  },
+  buttonDanger: {
+    backgroundColor: "#B42318",
+  },
+  buttonGhost: {
+    backgroundColor: "transparent",
+    borderWidth: 1,
+    borderColor: "#E0D4C8",
   },
   buttonPressed: {
-    backgroundColor: "#2B1A15",
-    opacity: 0.92,
+    opacity: 0.9,
   },
   buttonText: {
     color: "#FFFCF7",
     fontSize: 14,
     fontWeight: "800",
     letterSpacing: 0.4,
+  },
+  buttonTextGhost: {
+    color: "#3A2018",
+  },
+  buttonTextDanger: {
+    color: "#FFFCF7",
   },
 });

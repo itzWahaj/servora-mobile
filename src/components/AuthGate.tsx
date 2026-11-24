@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   Image,
   KeyboardAvoidingView,
   LayoutChangeEvent,
@@ -29,9 +30,11 @@ import { TENANT } from "@/constants/tenant";
 import { getTenantLogo } from "@/constants/tenantLogo";
 import { errorMessage } from "@/stores/useAlertStore";
 import {
-  idTokenFromGoogleResponse,
-  useGoogleIdTokenAuth,
+  GoogleSignInCancelledError,
+  isGoogleSignInConfigured,
+  signInWithGoogleIdToken,
 } from "@/lib/googleAuth";
+import { showConfirm, useAlertStore } from "@/stores/useAlertStore";
 
 type Mode = "login" | "register";
 
@@ -88,48 +91,50 @@ export function AuthGate() {
   const [googleBusy, setGoogleBusy] = useState(false);
 
   const pillX = useSharedValue(0);
-  const {
-    configured: googleConfigured,
-    request: googleRequest,
-    response: googleResponse,
-    promptAsync: googlePrompt,
-  } = useGoogleIdTokenAuth();
+  const googleConfigured = isGoogleSignInConfigured();
 
   const displayName = restaurant?.name || TENANT.displayName;
 
   useEffect(() => {
-    const token = idTokenFromGoogleResponse(googleResponse);
-    if (!token) {
-      if (googleResponse?.type === "error") {
-        setFormError("Google sign-in was cancelled or failed.");
-        setGoogleBusy(false);
-      } else if (googleResponse?.type === "dismiss") {
-        setGoogleBusy(false);
+    if (Platform.OS !== "android") return;
+    const onBack = () => {
+      if (useAlertStore.getState().visible) {
+        useAlertStore.getState().hide();
+        return true;
       }
-      return;
-    }
-    setFormError(null);
-    setGoogleBusy(true);
-    void loginWithGoogle(token)
-      .catch((e) => {
-        setFormError(errorMessage(e, "Google sign-in failed"));
-      })
-      .finally(() => setGoogleBusy(false));
-  }, [googleResponse, loginWithGoogle]);
+      showConfirm({
+        title: "Leave the app?",
+        message: `Are you sure you want to close ${displayName}?`,
+        confirmLabel: "Close app",
+        cancelLabel: "Stay",
+        destructive: true,
+        onConfirm: () => BackHandler.exitApp(),
+      });
+      return true;
+    };
+    const sub = BackHandler.addEventListener("hardwareBackPress", onBack);
+    return () => sub.remove();
+  }, [displayName]);
 
   const handleGooglePress = async () => {
     setFormError(null);
-    if (!googleConfigured || !googlePrompt) {
+    if (!googleConfigured) {
       setFormError(
-        "Google Sign-In is not configured. Add EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID."
+        "Google Sign-In is not configured. Add EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID and EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID."
       );
       return;
     }
     setGoogleBusy(true);
     try {
-      await googlePrompt();
+      const idToken = await signInWithGoogleIdToken();
+      await loginWithGoogle(idToken);
     } catch (e) {
-      setFormError(errorMessage(e, "Could not open Google Sign-In"));
+      if (e instanceof GoogleSignInCancelledError) {
+        // User closed the account picker — not an error.
+      } else {
+        setFormError(errorMessage(e, "Google sign-in failed"));
+      }
+    } finally {
       setGoogleBusy(false);
     }
   };
@@ -442,11 +447,11 @@ export function AuthGate() {
             <Pressable
               style={[
                 styles.googleBtn,
-                (isAuthLoading || googleBusy || !googleRequest) &&
+                (isAuthLoading || googleBusy || !googleConfigured) &&
                   styles.submitDisabled,
               ]}
               onPress={() => void handleGooglePress()}
-              disabled={isAuthLoading || googleBusy || !googleRequest}
+              disabled={isAuthLoading || googleBusy || !googleConfigured}
               accessibilityLabel="Continue with Google"
             >
               {googleBusy ? (

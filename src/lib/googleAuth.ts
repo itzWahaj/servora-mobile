@@ -1,9 +1,10 @@
 import Constants from "expo-constants";
-import type { AuthSessionResult } from "expo-auth-session";
-import * as Google from "expo-auth-session/providers/google";
-import * as WebBrowser from "expo-web-browser";
-
-WebBrowser.maybeCompleteAuthSession();
+import { Platform } from "react-native";
+import {
+  GoogleSignin,
+  isSuccessResponse,
+  statusCodes,
+} from "@react-native-google-signin/google-signin";
 
 type Extra = {
   googleWebClientId?: string;
@@ -20,52 +21,83 @@ function googleClientIds() {
     process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ||
     extra.googleAndroidClientId ||
     "";
-  return { webClientId: webClientId.trim(), androidClientId: androidClientId.trim() };
-}
-
-export function isGoogleSignInConfigured(): boolean {
-  return Boolean(googleClientIds().webClientId);
-}
-
-/**
- * Hook wrapping Expo Google ID-token auth request.
- * Caller should react to `response` and call store.loginWithGoogle(idToken).
- */
-export function useGoogleIdTokenAuth() {
-  const { webClientId, androidClientId } = googleClientIds();
-  const configured = Boolean(webClientId);
-
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest(
-    configured
-      ? {
-          clientId: webClientId,
-          webClientId,
-          ...(androidClientId ? { androidClientId } : {}),
-        }
-      : {
-          // Placeholder so the hook always runs (Rules of Hooks);
-          // prompt is blocked when not configured.
-          clientId: "unset.apps.googleusercontent.com",
-          webClientId: "unset.apps.googleusercontent.com",
-        }
-  );
-
   return {
-    configured,
-    request,
-    response,
-    promptAsync: configured ? promptAsync : null,
+    webClientId: webClientId.trim(),
+    androidClientId: androidClientId.trim(),
   };
 }
 
-export function idTokenFromGoogleResponse(
-  response: AuthSessionResult | null
-): string | null {
-  if (!response || response.type !== "success") return null;
-  const params = response.params as Record<string, string | undefined>;
-  const token =
-    params?.id_token ||
-    (response as { authentication?: { idToken?: string | null } })
-      .authentication?.idToken;
-  return token ? String(token) : null;
+let configured = false;
+
+/**
+ * Native Google Sign-In (Play Services account picker).
+ * Avoids browser OAuth redirects that Google rejects for custom app schemes.
+ */
+export function isGoogleSignInConfigured(): boolean {
+  const { webClientId, androidClientId } = googleClientIds();
+  // webClientId is required so Android returns an idToken for our backend.
+  if (!webClientId) return false;
+  if (Platform.OS === "android" && !androidClientId) return false;
+  return true;
+}
+
+function ensureConfigured(): void {
+  if (configured) return;
+  const { webClientId } = googleClientIds();
+  if (!webClientId) {
+    throw new Error(
+      "Google Sign-In is not configured. Add EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID."
+    );
+  }
+  GoogleSignin.configure({
+    webClientId,
+    offlineAccess: false,
+  });
+  configured = true;
+}
+
+export class GoogleSignInCancelledError extends Error {
+  constructor() {
+    super("Google sign-in was cancelled.");
+    this.name = "GoogleSignInCancelledError";
+  }
+}
+
+/**
+ * Opens the native Google account picker and returns an ID token
+ * for POST /api/auth/google/.
+ */
+export async function signInWithGoogleIdToken(): Promise<string> {
+  ensureConfigured();
+
+  if (Platform.OS === "android") {
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+  }
+
+  try {
+    const response = await GoogleSignin.signIn();
+    if (isSuccessResponse(response)) {
+      const idToken = response.data.idToken;
+      if (!idToken) {
+        throw new Error(
+          "Google did not return an ID token. Check that the Web client ID is set."
+        );
+      }
+      return idToken;
+    }
+    throw new GoogleSignInCancelledError();
+  } catch (e: unknown) {
+    if (e instanceof GoogleSignInCancelledError) throw e;
+    const err = e as { code?: string; message?: string };
+    if (err?.code === statusCodes.SIGN_IN_CANCELLED) {
+      throw new GoogleSignInCancelledError();
+    }
+    if (err?.code === statusCodes.IN_PROGRESS) {
+      throw new Error("Google sign-in is already in progress.");
+    }
+    if (err?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+      throw new Error("Google Play Services is required for Google Sign-In.");
+    }
+    throw e instanceof Error ? e : new Error(String(err?.message || e));
+  }
 }

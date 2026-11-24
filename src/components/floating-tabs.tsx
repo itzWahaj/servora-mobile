@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Vibration, View } from 'react-native';
+import { useAndroidBackNavigation } from '@/hooks/useAndroidBackNavigation';
 import Animated, {
   Easing,
   Extrapolation,
@@ -347,6 +348,11 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
     spin,
   ]);
 
+  useAndroidBackNavigation({
+    isDialOpen: isOpen,
+    onCloseDial: closeDial,
+  });
+
   const endScrub = useCallback(
     (index: number) => {
       scrubbing.value = 0;
@@ -354,7 +360,8 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
       if (index >= 0 && index < TAB_COUNT) {
         const href = TAB_HREFS[index];
         if (href !== pathname) {
-          router.push(href);
+          // Tab switches replace so the hub history stays intentional.
+          router.replace(href);
         }
         Vibration.vibrate(10);
         // Soft settle onto the chosen pod, then close

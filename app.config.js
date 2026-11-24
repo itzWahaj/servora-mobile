@@ -72,8 +72,21 @@ module.exports = () => {
   if (icons.background) adaptiveIcon.backgroundImage = icons.background;
   if (icons.monochrome) adaptiveIcon.monochromeImage = icons.monochrome;
 
-  const plugins = (base.plugins || []).map((plugin) => {
+  const basePlugins = [...(base.plugins || [])];
+  if (
+    !basePlugins.some((p) =>
+      Array.isArray(p)
+        ? p[0] === "@react-native-google-signin/google-signin"
+        : p === "@react-native-google-signin/google-signin"
+    )
+  ) {
+    basePlugins.push("@react-native-google-signin/google-signin");
+  }
+
+  const plugins = basePlugins.map((plugin) => {
     if (Array.isArray(plugin) && plugin[0] === "expo-splash-screen") {
+      // Native splash is a blank brand-color flash only; the animated splash
+      // (AnimatedSplashOverlay) carries the restaurant logo + motion.
       return [
         "expo-splash-screen",
         {
@@ -82,7 +95,8 @@ module.exports = () => {
             tenantEntry.splashBackgroundColor ||
             plugin[1]?.backgroundColor ||
             "#FFFCF7",
-          image: icons.logo || icons.splash || DEFAULT_LOGO,
+          image: "./assets/tenants/_default/splash-blank.png",
+          imageWidth: 1,
         },
       ];
     }

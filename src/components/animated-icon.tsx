@@ -30,13 +30,15 @@ import {
   cityFromAddress,
   formatOperatingHours,
 } from '@/lib/restaurantDisplay';
+import { useAuthStore } from '@/stores/useAuthStore';
 import { useRestaurantStore } from '@/stores/useRestaurantStore';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 const bakedLogo = getBakedTenantLogo();
 
-const HOLD_MS = 1800;
-const EXIT_MS = 700;
+const HOLD_MS = 1400;
+const EXIT_MS = 550;
+const AUTH_WAIT_MAX_MS = 2500;
 
 function FloatingOrb({
   size,
@@ -148,6 +150,7 @@ function ShimmerBar() {
  */
 export function AnimatedSplashOverlay() {
   const restaurant = useRestaurantStore((s) => s.restaurant);
+  const authReady = useAuthStore((s) => s.authReady);
   const brandLogo = restaurant?.logo_url
     ? getTenantLogo(restaurant.logo_url)
     : bakedLogo;
@@ -155,10 +158,16 @@ export function AnimatedSplashOverlay() {
   const city = cityFromAddress(restaurant?.address);
   const hours = formatOperatingHours(restaurant?.operating_hours);
   const [phase, setPhase] = useState<'boot' | 'show' | 'exit' | 'done'>('boot');
+  const [holdDone, setHoldDone] = useState(false);
   const exit = useSharedValue(0);
   const logoScale = useSharedValue(0.72);
   const logoRotate = useSharedValue(-8);
   const glow = useSharedValue(0.4);
+
+  // Drop the native splash ASAP — branded animated splash takes over.
+  useEffect(() => {
+    void SplashScreen.hideAsync().finally(() => setPhase('show'));
+  }, []);
 
   useEffect(() => {
     if (phase !== 'show') return;
@@ -174,9 +183,20 @@ export function AnimatedSplashOverlay() {
       false
     );
 
-    const timer = setTimeout(() => setPhase('exit'), HOLD_MS);
+    const timer = setTimeout(() => setHoldDone(true), HOLD_MS);
     return () => clearTimeout(timer);
   }, [phase, logoScale, logoRotate, glow]);
+
+  // Don't reveal AuthGate/home until session hydrate finishes (or times out).
+  useEffect(() => {
+    if (phase !== 'show' || !holdDone) return;
+    if (authReady) {
+      setPhase('exit');
+      return;
+    }
+    const timer = setTimeout(() => setPhase('exit'), AUTH_WAIT_MAX_MS);
+    return () => clearTimeout(timer);
+  }, [phase, holdDone, authReady]);
 
   useEffect(() => {
     if (phase !== 'exit') return;
@@ -206,16 +226,6 @@ export function AnimatedSplashOverlay() {
     opacity: glow.value * 0.55,
     transform: [{ scale: interpolate(glow.value, [0.4, 1], [0.92, 1.12]) }],
   }));
-
-  // Hide native splash once our modal is ready to paint
-  useEffect(() => {
-    if (phase === 'boot') {
-      const t = requestAnimationFrame(() => {
-        SplashScreen.hideAsync().finally(() => setPhase('show'));
-      });
-      return () => cancelAnimationFrame(t);
-    }
-  }, [phase]);
 
   if (phase === 'done') return null;
 

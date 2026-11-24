@@ -13,10 +13,12 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import {
   fetchActiveOrders,
   fetchMenuCatalog,
+  fetchMyWaiterOrders,
   fetchTables,
   isStaffUser,
   placeWaiterOrder,
   updateOrderStatus,
+  updateWaiterPayment,
 } from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
 import type {
@@ -24,10 +26,36 @@ import type {
   CustomerProfile,
   MenuItem,
   OrderStatus,
+  PaymentMethod,
   RestaurantTable,
 } from "@/types";
 
-type Tab = "pos" | "orders";
+type Tab = "pos" | "mine" | "orders";
+
+const TILL_METHODS: PaymentMethod[] = [
+  "cod",
+  "jazzcash",
+  "easypaisa",
+  "jazzcash_transfer",
+  "easypaisa_transfer",
+];
+
+function payLabel(m?: string | null) {
+  switch (m) {
+    case "cod":
+      return "Cash";
+    case "jazzcash":
+      return "JazzCash";
+    case "easypaisa":
+      return "EasyPaisa";
+    case "jazzcash_transfer":
+      return "JC Transfer";
+    case "easypaisa_transfer":
+      return "EP Transfer";
+    default:
+      return m || "—";
+  }
+}
 
 const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
   pending: "confirmed",
@@ -41,11 +69,13 @@ function StaffHeader({
   tab,
   setTab,
   showPos,
+  openBills,
 }: {
   customer: CustomerProfile;
   tab: Tab;
   setTab: (t: Tab) => void;
   showPos: boolean;
+  openBills?: number;
 }) {
   const logout = useAuthStore((s) => s.logout);
   return (
@@ -68,7 +98,20 @@ function StaffHeader({
             onPress={() => setTab("pos")}
           >
             <Text style={[styles.tabText, tab === "pos" && styles.tabTextActive]}>
-              Waiter POS
+              POS
+            </Text>
+          </Pressable>
+        ) : null}
+        {showPos ? (
+          <Pressable
+            style={[styles.tab, tab === "mine" && styles.tabActive]}
+            onPress={() => setTab("mine")}
+          >
+            <Text
+              style={[styles.tabText, tab === "mine" && styles.tabTextActive]}
+            >
+              My orders
+              {openBills && openBills > 0 ? ` (${openBills})` : ""}
             </Text>
           </Pressable>
         ) : null}
@@ -79,7 +122,7 @@ function StaffHeader({
           <Text
             style={[styles.tabText, tab === "orders" && styles.tabTextActive]}
           >
-            Live Orders
+            Live
           </Text>
         </Pressable>
       </View>
@@ -97,6 +140,8 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
     { id: number; name: string; price: number; qty: number }[]
   >([]);
   const [guestName, setGuestName] = useState("");
+  const [payWhen, setPayWhen] = useState<"now" | "later">("later");
+  const [payMethod, setPayMethod] = useState<PaymentMethod>("cod");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -141,17 +186,25 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
       const order = await placeWaiterOrder({
         table_id: tableId,
         guest_name: guestName.trim() || undefined,
+        payment_method: payWhen === "now" ? payMethod : "cod",
+        settle_now: payWhen === "now",
         items: cart.map((l) => ({
           menu_item_id: l.id,
           quantity: l.qty,
         })),
       });
-      setDone(order.order_number);
+      setDone(
+        `${order.order_number} · ${
+          payWhen === "now" ? "Paid" : "Unpaid — settle in My orders"
+        }`
+      );
       setCart([]);
       setGuestName("");
       setStage("table");
       setTableId(null);
       setSkipped(false);
+      setPayWhen("later");
+      setPayMethod("cod");
       onPlaced();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Place failed");
@@ -164,7 +217,7 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
     return (
       <View style={styles.panel}>
         <Text style={styles.doneTitle}>Order sent</Text>
-        <Text style={styles.doneSub}>{done} is on Live Orders</Text>
+        <Text style={styles.doneSub}>{done}</Text>
         <Pressable
           style={styles.primaryBtn}
           onPress={() => setDone("")}
@@ -247,8 +300,59 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
         </View>
       </ScrollView>
       <View style={styles.cartBar}>
+        <View style={styles.payWhenRow}>
+          <Pressable
+            style={[styles.payChip, payWhen === "now" && styles.payChipOn]}
+            onPress={() => setPayWhen("now")}
+          >
+            <Text
+              style={[
+                styles.payChipText,
+                payWhen === "now" && styles.payChipTextOn,
+              ]}
+            >
+              Pay now
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.payChip, payWhen === "later" && styles.payChipOn]}
+            onPress={() => setPayWhen("later")}
+          >
+            <Text
+              style={[
+                styles.payChipText,
+                payWhen === "later" && styles.payChipTextOn,
+              ]}
+            >
+              After eating
+            </Text>
+          </Pressable>
+        </View>
+        {payWhen === "now" ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={styles.payWhenRow}>
+              {TILL_METHODS.map((m) => (
+                <Pressable
+                  key={m}
+                  style={[styles.payChip, payMethod === m && styles.payChipOn]}
+                  onPress={() => setPayMethod(m)}
+                >
+                  <Text
+                    style={[
+                      styles.payChipText,
+                      payMethod === m && styles.payChipTextOn,
+                    ]}
+                  >
+                    {payLabel(m)}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </ScrollView>
+        ) : null}
         <Text style={styles.cartTotal}>
           {cart.length} items · Rs {total.toLocaleString()}
+          {payWhen === "later" ? " · bill later" : ""}
         </Text>
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <Pressable
@@ -259,11 +363,150 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
           {busy ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.primaryBtnText}>Place dine-in</Text>
+            <Text style={styles.primaryBtnText}>
+              {payWhen === "now" ? "Pay & send" : "Send to kitchen"}
+            </Text>
           )}
         </Pressable>
       </View>
     </View>
+  );
+}
+
+function MyWaiterOrdersPanel() {
+  const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      setOrders(await fetchMyWaiterOrders());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load your orders");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const id = setInterval(() => void load(), 15000);
+    return () => clearInterval(id);
+  }, [load]);
+
+  const settle = async (order: CustomerOrder, method: PaymentMethod) => {
+    setBusyId(order.id);
+    setError("");
+    try {
+      await updateWaiterPayment(order.id, method);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not settle bill");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator color="#3A2018" />
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      contentContainerStyle={styles.panel}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            setRefreshing(true);
+            void load();
+          }}
+          tintColor="#3A2018"
+        />
+      }
+    >
+      <Text style={styles.sectionTitle}>Your dine-in orders</Text>
+      <Text style={styles.muted}>
+        See unpaid bills, change payment, and settle after they eat.
+      </Text>
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {orders.length === 0 ? (
+        <Text style={styles.muted}>No orders placed by you yet.</Text>
+      ) : (
+        orders.map((o) => {
+          const unpaid = o.payment_status !== "completed";
+          return (
+            <View key={o.id} style={styles.orderCard}>
+              <View style={styles.orderRow}>
+                <Text style={styles.orderNum}>{o.order_number}</Text>
+                <Text
+                  style={[
+                    styles.payBadge,
+                    unpaid ? styles.payBadgeUnpaid : styles.payBadgePaid,
+                  ]}
+                >
+                  {unpaid ? "Unpaid" : "Paid"}
+                </Text>
+              </View>
+              <Text style={styles.orderMeta}>
+                {o.table_label?.trim()
+                  ? `Table ${o.table_label}`
+                  : "No table"}{" "}
+                · {o.status.replace(/_/g, " ")}
+              </Text>
+              <Text style={styles.orderItems}>
+                {o.items.map((i) => `${i.quantity}× ${i.item_name}`).join(", ")}
+              </Text>
+              <Text style={styles.orderTotal}>
+                Rs {Number(o.total).toLocaleString()} · {payLabel(o.payment_method)}
+              </Text>
+              <Text style={styles.muted}>
+                {unpaid
+                  ? "Tap a method to settle & update tax"
+                  : "Change method to reprint with new tax"}
+              </Text>
+              <View style={styles.payWhenRow}>
+                {TILL_METHODS.map((m) => (
+                  <Pressable
+                    key={m}
+                    style={[
+                      styles.payChip,
+                      o.payment_method === m &&
+                        o.payment_status === "completed" &&
+                        styles.payChipOn,
+                    ]}
+                    disabled={busyId === o.id}
+                    onPress={() => void settle(o, m)}
+                  >
+                    <Text
+                      style={[
+                        styles.payChipText,
+                        o.payment_method === m &&
+                          o.payment_status === "completed" &&
+                          styles.payChipTextOn,
+                      ]}
+                    >
+                      {payLabel(m)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {busyId === o.id ? (
+                <ActivityIndicator color="#3A2018" style={{ marginTop: 8 }} />
+              ) : null}
+            </View>
+          );
+        })
+      )}
+    </ScrollView>
   );
 }
 
@@ -370,8 +613,23 @@ export function StaffShell() {
   const role = customer?.staff_role;
   const showPos = role === "waiter" || role === "owner" || role === "admin";
   const [tab, setTab] = useState<Tab>(showPos ? "pos" : "orders");
+  const [openBills, setOpenBills] = useState(0);
 
   const titleRole = useMemo(() => role || "staff", [role]);
+
+  useEffect(() => {
+    if (!showPos) return;
+    const tick = () => {
+      void fetchMyWaiterOrders()
+        .then((list) =>
+          setOpenBills(list.filter((o) => o.payment_status !== "completed").length)
+        )
+        .catch(() => setOpenBills(0));
+    };
+    tick();
+    const id = setInterval(tick, 20000);
+    return () => clearInterval(id);
+  }, [showPos, tab]);
 
   if (!customer || !isStaffUser(customer)) return null;
 
@@ -382,9 +640,12 @@ export function StaffShell() {
         tab={tab}
         setTab={setTab}
         showPos={showPos}
+        openBills={openBills}
       />
       {tab === "pos" && showPos ? (
-        <WaiterPosPanel onPlaced={() => setTab("orders")} />
+        <WaiterPosPanel onPlaced={() => setTab("mine")} />
+      ) : tab === "mine" && showPos ? (
+        <MyWaiterOrdersPanel />
       ) : (
         <KitchenOrdersPanel />
       )}
@@ -485,6 +746,35 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cartTotal: { fontWeight: "800", color: "#2B1A15" },
+  payWhenRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  payChip: {
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    backgroundColor: "#FFFCF7",
+  },
+  payChipOn: { backgroundColor: "#3A2018", borderColor: "#3A2018" },
+  payChipText: { fontSize: 12, fontWeight: "700", color: "#3A2018" },
+  payChipTextOn: { color: "#FFF8EC" },
+  payBadge: {
+    fontSize: 10,
+    fontWeight: "800",
+    overflow: "hidden",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    textTransform: "uppercase",
+  },
+  payBadgeUnpaid: {
+    backgroundColor: "rgba(217,54,43,0.12)",
+    color: "#D9362B",
+  },
+  payBadgePaid: {
+    backgroundColor: "rgba(77,138,53,0.15)",
+    color: "#4D8A35",
+  },
   primaryBtn: {
     backgroundColor: "#3A2018",
     borderRadius: 14,

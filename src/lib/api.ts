@@ -454,6 +454,7 @@ export function mapOrder(
     delivery_address: address,
     payment_method:
       (raw.payment_method as PaymentMethod) || fallbackPayment || "cod",
+    payment_status: (raw.payment_status as CustomerOrder["payment_status"]) || null,
     loyalty_points_awarded: Number(raw.loyalty_points_awarded ?? 0),
     rating: raw.rating
       ? { score: Number(raw.rating.score), comment: raw.rating.comment }
@@ -942,6 +943,8 @@ export async function placeWaiterOrder(input: {
   table_id?: number | null;
   guest_name?: string;
   special_instructions?: string;
+  payment_method?: string;
+  settle_now?: boolean;
   items: Array<{ menu_item_id: number; quantity: number; notes?: string }>;
 }): Promise<CustomerOrder> {
   const raw = await apiFetch<ApiOrder>(
@@ -952,8 +955,30 @@ export async function placeWaiterOrder(input: {
         table_id: input.table_id ?? null,
         guest_name: input.guest_name || "",
         special_instructions: input.special_instructions || "",
+        payment_method: input.payment_method || "cod",
+        settle_now: Boolean(input.settle_now),
         items: input.items,
       }),
+    },
+    true
+  );
+  return mapOrder(raw);
+}
+
+export async function fetchMyWaiterOrders(): Promise<CustomerOrder[]> {
+  const data = await apiFetch<unknown>("/api/orders/waiter/", {}, true);
+  return unwrapList<ApiOrder>(data).map(mapOrder);
+}
+
+export async function updateWaiterPayment(
+  orderId: number,
+  payment_method: string
+): Promise<CustomerOrder> {
+  const raw = await apiFetch<ApiOrder>(
+    `/api/orders/waiter/${orderId}/payment/`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ payment_method }),
     },
     true
   );

@@ -157,6 +157,7 @@ export interface CustomerOrder {
   total: number;
   delivery_address: Address;
   payment_method: PaymentMethod;
+  payment_status?: "pending" | "completed" | "failed" | "refunded" | null;
   loyalty_points_awarded?: number;
   rating?: OrderRating | null;
   rider?: {

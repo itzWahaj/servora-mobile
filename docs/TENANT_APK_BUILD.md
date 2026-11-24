@@ -45,13 +45,17 @@ Upload the restaurant logo in **Servora** (Platform → restaurant → logo, or 
 
 - In the ops dashboard sidebar
 - Inside the guest app (login / home / splash) as soon as the API returns `logo_url`
-
-The **Android home-screen icon** is baked into the APK at build time. Pull the live logo into assets, then bake icons:
+- As the **Android home-screen icon** — automatically fetched and baked when you run `android:tenant` / `android`
 
 ```bash
-node scripts/fetch-tenant-logo.js foodies-lounge
-# then bake/sync icons (see scripts/bake-tenant-icons.py)
+# One command: fetch logo_url → bake launcher icons → build APK
 npm run android:tenant -- foodies-lounge
+
+# Icons only (no build)
+npm run icons:prepare -- foodies-lounge
+
+# Skip icon refresh on a fast rebuild
+npm run android:tenant -- foodies-lounge --skip-icons
 ```
 
 | Situation | What the phone shows |
@@ -60,7 +64,7 @@ npm run android:tenant -- foodies-lounge
 | Logo uploaded, APK not rebuilt yet | In-app uses live `logo_url`; launcher still old/baked |
 | No logo / missing assets | Servora default from `assets/tenants/_default/` |
 
-Minimum for a custom launcher: `assets/tenants/<slug>/icon.png` (or `logo.jpg` after fetch + bake).
+Minimum for a custom launcher: a `logo_url` on the restaurant (or a local `assets/tenants/<slug>/logo.jpg`).
 
 List what’s configured:
 

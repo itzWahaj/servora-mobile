@@ -5,7 +5,6 @@ import {
   ScrollView,
   Pressable,
   StyleSheet,
-  ActivityIndicator,
   RefreshControl,
   Share,
 } from "react-native";
@@ -28,7 +27,10 @@ import { useEtaCountdown } from "@/hooks/useEtaCountdown";
 import { useOrderLiveSync } from "@/hooks/useOrderLiveSync";
 import { errorMessage, showAlert } from "@/stores/useAlertStore";
 import { mapsQueryFromAddress, openInMaps } from "@/lib/openInMaps";
+import { ScreenTransition } from "@/components/ScreenTransition";
+import { OrdersSkeleton } from "@/components/Skeleton";
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { TENANT } from "@/constants/tenant";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { OrderStatus, CustomerOrder } from "@/types";
@@ -342,9 +344,17 @@ export default function OrdersScreen() {
   const liveStatus = useOrderStore((s) => s.liveStatus);
   const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
   const reorderToCart = useOrderStore((s) => s.reorderToCart);
-  const [pullRefreshing, setPullRefreshing] = React.useState(false);
+  const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
 
   useOrderLiveSync();
+
+  const onPullRefresh = React.useCallback(async () => {
+    await Promise.all([
+      fetchMyOrders({ force: true }),
+      fetchStatus({ force: true }),
+    ]);
+  }, [fetchMyOrders, fetchStatus]);
+  const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
   const handleReorder = (order: CustomerOrder) => {
     const n = reorderToCart(order);
@@ -363,8 +373,12 @@ export default function OrdersScreen() {
     router.push("/cart");
   };
 
+  const ordersBooting =
+    isLoading && !activeOrder && pastOrders.length === 0;
+
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
+      <ScreenTransition>
       <ScreenHeader
         title="Orders"
         subtitle="Live kitchen updates"
@@ -388,23 +402,12 @@ export default function OrdersScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={pullRefreshing}
-            onRefresh={() => {
-              setPullRefreshing(true);
-              void fetchMyOrders({ force: true }).finally(() =>
-                setPullRefreshing(false)
-              );
-            }}
-            tintColor="#3A2018"
-          />
-        }
+        refreshControl={<RefreshControl {...refreshControlProps} />}
       >
-        {isLoading && !activeOrder && pastOrders.length === 0 ? (
-          <ActivityIndicator color="#3A2018" style={{ marginVertical: 24 }} />
-        ) : null}
-
+        {ordersBooting ? (
+          <OrdersSkeleton />
+        ) : (
+          <>
         {activeOrder ? (
           <ActiveOrderCard order={activeOrder} feedStatus={liveStatus} />
         ) : (
@@ -494,7 +497,10 @@ export default function OrdersScreen() {
             )}
           </View>
         </View>
+          </>
+        )}
       </ScrollView>
+      </ScreenTransition>
     </SafeAreaView>
   );
 }

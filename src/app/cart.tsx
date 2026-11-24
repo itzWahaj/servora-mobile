@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   StyleSheet,
   TextInput,
   ActivityIndicator,
+  RefreshControl,
 } from "react-native";
 import {
   SafeAreaView,
@@ -45,7 +46,9 @@ import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { ScreenTransition } from "@/components/ScreenTransition";
 import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { resolveMenuImageUrl } from "@/lib/menuImages";
 import { cityFromAddress } from "@/lib/restaurantDisplay";
 import {
@@ -163,6 +166,17 @@ export default function CartScreen() {
   const fetchStoreStatus = useRestaurantStore((s) => s.fetchStatus);
   const categories = useMenuStore((s) => s.categories);
   const menuItems = useMenuStore((s) => s.menuItems);
+  const fetchMenu = useMenuStore((s) => s.fetchMenu);
+  const refreshAddresses = useAuthStore((s) => s.refreshAddresses);
+
+  const onPullRefresh = useCallback(async () => {
+    await Promise.all([
+      fetchStoreStatus({ force: true }),
+      fetchMenu({ force: true }),
+      refreshAddresses(),
+    ]);
+  }, [fetchMenu, fetchStoreStatus, refreshAddresses]);
+  const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
   const orderType = usePrefsStore((s) => s.orderType);
   const setOrderType = usePrefsStore((s) => s.setOrderType);
@@ -474,7 +488,13 @@ export default function CartScreen() {
   if (items.length === 0) {
     return (
       <SafeAreaView style={styles.emptyContainer} edges={["top"]}>
+        <ScreenTransition>
         <ScreenHeader title="Your Cart" subtitle="Add something delicious" />
+        <ScrollView
+          contentContainerStyle={styles.emptyScroll}
+          showsVerticalScrollIndicator={false}
+          refreshControl={<RefreshControl {...refreshControlProps} />}
+        >
         <View style={styles.emptyCard}>
           <View style={styles.emptyIconBg}>
             <ShoppingBag size={40} color="#3A2018" />
@@ -490,6 +510,8 @@ export default function CartScreen() {
             <Text style={styles.exploreBtnText}>Browse Full Menu</Text>
           </Pressable>
         </View>
+        </ScrollView>
+        </ScreenTransition>
       </SafeAreaView>
     );
   }
@@ -607,6 +629,7 @@ export default function CartScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
+      <ScreenTransition>
       <ScreenHeader
         title={
           step === "cart"
@@ -688,6 +711,7 @@ export default function CartScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl {...refreshControlProps} />}
       >
         {/* ── STEP: CART ── */}
         {step === "cart" && (
@@ -1289,6 +1313,7 @@ export default function CartScreen() {
         initialNotes={editInitial?.notes}
         submitLabel={editingCartId ? "Update item" : undefined}
       />
+      </ScreenTransition>
     </SafeAreaView>
   );
 }
@@ -1826,6 +1851,9 @@ const styles = StyleSheet.create({
   emptyContainer: {
     flex: 1,
     backgroundColor: "#FFFCF7",
+  },
+  emptyScroll: {
+    flexGrow: 1,
     alignItems: "center",
     justifyContent: "center",
     padding: 24,

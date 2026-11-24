@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import {
   Dimensions,
   Modal,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   View,
@@ -169,6 +170,19 @@ export function AnimatedSplashOverlay() {
     void SplashScreen.hideAsync().finally(() => setPhase('show'));
   }, []);
 
+  // Restore system status bar after the full-screen splash Modal closes.
+  useEffect(() => {
+    if (phase !== 'done' && phase !== 'exit') return;
+    RNStatusBar.setHidden(false);
+    RNStatusBar.setBarStyle('dark-content');
+    const sb = RNStatusBar as typeof RNStatusBar & {
+      setBackgroundColor?: (color: string, animated?: boolean) => void;
+      setTranslucent?: (translucent: boolean) => void;
+    };
+    sb.setBackgroundColor?.('#FFFCF7', true);
+    sb.setTranslucent?.(false);
+  }, [phase]);
+
   useEffect(() => {
     if (phase !== 'show') return;
 
@@ -234,7 +248,7 @@ export function AnimatedSplashOverlay() {
       visible
       animationType="none"
       transparent={false}
-      statusBarTranslucent
+      statusBarTranslucent={false}
       presentationStyle="fullScreen"
       onRequestClose={() => {}}
     >
@@ -345,7 +359,7 @@ export function AnimatedIcon() {
   return (
     <View style={styles.iconContainer}>
       <Animated.View style={[styles.logoCardCompact, style]}>
-        <Image source={brandLogo} style={styles.logoCompact} contentFit="contain" />
+        <Image source={bakedLogo} style={styles.logoCompact} contentFit="contain" />
       </Animated.View>
     </View>
   );
@@ -361,7 +375,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   atmosphere: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   orb: {
     position: 'absolute',

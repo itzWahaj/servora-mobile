@@ -17,6 +17,8 @@ interface PrefsState {
   orderType: OrderType;
   riderTip: number;
   kitchenNotes: string;
+  /** Customer chose delivery/pickup (and address if delivery) at least once. */
+  fulfillmentSetupDone: boolean;
   hydrated: boolean;
   hydrate: () => Promise<void>;
   addRecentSearch: (q: string) => void;
@@ -24,11 +26,17 @@ interface PrefsState {
   setOrderType: (t: OrderType) => void;
   setRiderTip: (n: number) => void;
   setKitchenNotes: (n: string) => void;
+  setFulfillmentSetupDone: (done: boolean) => void;
+  resetFulfillmentSetup: () => void;
 }
 
 type Stored = Pick<
   PrefsState,
-  "recentSearches" | "orderType" | "riderTip" | "kitchenNotes"
+  | "recentSearches"
+  | "orderType"
+  | "riderTip"
+  | "kitchenNotes"
+  | "fulfillmentSetupDone"
 >;
 
 async function save(state: PrefsState) {
@@ -37,6 +45,7 @@ async function save(state: PrefsState) {
     orderType: state.orderType,
     riderTip: state.riderTip,
     kitchenNotes: state.kitchenNotes,
+    fulfillmentSetupDone: state.fulfillmentSetupDone,
   };
   await persistSetJson(KEY, payload);
 }
@@ -46,6 +55,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
   orderType: "delivery",
   riderTip: 0,
   kitchenNotes: "",
+  fulfillmentSetupDone: false,
   hydrated: false,
 
   hydrate: async () => {
@@ -56,6 +66,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         orderType: stored.orderType === "pickup" ? "pickup" : "delivery",
         riderTip: Number(stored.riderTip) || 0,
         kitchenNotes: stored.kitchenNotes ?? "",
+        fulfillmentSetupDone: Boolean(stored.fulfillmentSetupDone),
         hydrated: true,
       });
     } else {
@@ -93,6 +104,16 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
 
   setKitchenNotes: (n) => {
     set({ kitchenNotes: n });
+    void save(get());
+  },
+
+  setFulfillmentSetupDone: (done) => {
+    set({ fulfillmentSetupDone: done });
+    void save(get());
+  },
+
+  resetFulfillmentSetup: () => {
+    set({ fulfillmentSetupDone: false });
     void save(get());
   },
 }));

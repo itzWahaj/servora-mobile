@@ -51,8 +51,6 @@ def main(slug: str) -> None:
     bg = Image.open(tenant / "android-icon-background.png").convert("RGBA")
     mono_path = tenant / "android-icon-monochrome.png"
     mono = Image.open(mono_path).convert("RGBA") if mono_path.exists() else fg
-    splash = Image.open(tenant / "splash-icon.png").convert("RGBA")
-
     for folder, size in ADAPTIVE.items():
         d = RES / folder
         d.mkdir(parents=True, exist_ok=True)
@@ -67,13 +65,15 @@ def main(slug: str) -> None:
         resize(icon, size).save(d / "ic_launcher.webp", "WEBP", quality=90)
         resize(icon, size).save(d / "ic_launcher_round.webp", "WEBP", quality=90)
 
+    # Native Android 12+ splash icon must stay blank cream — never the
+    # restaurant logo (that belongs to the JS AnimatedSplashOverlay).
+    cream = (255, 252, 247)
     for folder, size in SPLASH.items():
         d = RES / folder
         if not d.exists():
             continue
         target = d / "splashscreen_logo.png"
-        if target.exists():
-            resize(splash, size).save(target, "PNG", optimize=True)
+        Image.new("RGB", (size, size), cream).save(target, "PNG", optimize=True)
 
     print(f"Synced Android mipmaps from tenants/{slug}")
 

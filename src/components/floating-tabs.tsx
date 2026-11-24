@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Vibration, View } from 'react-native';
+import { Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import { useAndroidBackNavigation } from '@/hooks/useAndroidBackNavigation';
 import Animated, {
   Easing,
@@ -39,23 +39,25 @@ import { QuickCallFab } from '@/components/QuickCallFab';
 export const TAB_RAIL_WIDTH = 56;
 export const TAB_RAIL_CLEARANCE = 68;
 
-const TAB_HREFS = ['/menu', '/', '/cart', '/orders', '/profile'] as const;
+/** Home sits at top-center of the upper arc (middle index). */
+const TAB_HREFS = ['/menu', '/cart', '/', '/orders', '/profile'] as const;
 const TAB_COUNT = TAB_HREFS.length;
+const HOME_INDEX = 2;
 
 /** Omnitrix dial — full covered face; tabs only on the upper arc */
 const WATCH_SIZE = 56;
 const DIAL_SIZE = 228;
 const DIAL_R = DIAL_SIZE / 2;
 const POD_SIZE = 40;
-const POD_GAP = 14;
-const ORBIT_R = DIAL_R - POD_SIZE / 2 - 14;
+const HOME_POD_SIZE = 56;
+const POD_GAP = 12;
+const ORBIT_R = DIAL_R - HOME_POD_SIZE / 2 - 10;
 const ARC_STEP = 2 * Math.asin((POD_SIZE + POD_GAP) / (2 * ORBIT_R));
 const ARC_SPAN = ARC_STEP * (TAB_COUNT - 1);
 const ARC_START = -Math.PI / 2 - ARC_SPAN / 2;
 const ARC_END = ARC_START + ARC_SPAN;
 
 const SPRING_OPEN = { damping: 16, stiffness: 160, mass: 0.7 };
-const SPRING_CLOSE = { damping: 18, stiffness: 220, mass: 0.55 };
 
 type TabMeta = {
   href: (typeof TAB_HREFS)[number];
@@ -66,8 +68,8 @@ type TabMeta = {
 
 const TABS: TabMeta[] = [
   { href: '/menu', name: 'menu', label: 'Menu', icon: UtensilsCrossed },
-  { href: '/', name: 'index', label: 'Home', icon: Home },
   { href: '/cart', name: 'cart', label: 'Cart', icon: ShoppingBag },
+  { href: '/', name: 'index', label: 'Home', icon: Home },
   { href: '/orders', name: 'orders', label: 'Orders', icon: Clock },
   { href: '/profile', name: 'profile', label: 'Profile', icon: User },
 ];
@@ -87,9 +89,9 @@ type WatchContextValue = {
 const WatchContext = React.createContext<WatchContextValue | null>(null);
 
 function pathToIndex(pathname: string): number {
-  if (pathname === '/' || pathname === '') return 1;
+  if (pathname === '/' || pathname === '') return HOME_INDEX;
   const i = TAB_HREFS.findIndex((h) => h !== '/' && pathname.startsWith(h));
-  return i >= 0 ? i : 1;
+  return i >= 0 ? i : HOME_INDEX;
 }
 
 function podAngle(index: number): number {
@@ -185,6 +187,8 @@ const DialPod = React.forwardRef(function DialPod(
 ) {
   const ctx = React.useContext(WatchContext);
   const angle = podAngle(index);
+  const isHome = index === HOME_INDEX;
+  const size = isHome ? HOME_POD_SIZE : POD_SIZE;
 
   const podStyle = useAnimatedStyle(() => {
     const t = ctx?.open.value ?? 0;
@@ -196,13 +200,15 @@ const DialPod = React.forwardRef(function DialPod(
     const y = Math.sin(angle) * ORBIT_R * t;
     const appear = interpolate(t, [0, 0.55, 1], [0.2, 0.95, 1], Extrapolation.CLAMP);
     const opacity = interpolate(t, [0, 0.2, 1], [0, 0, 1], Extrapolation.CLAMP);
+    const homeBoost = isHome ? 1.08 : 1;
+    const scrubBoost = 1 + prox * (isHome ? 0.2 : 0.12);
 
     return {
       opacity,
       transform: [
         { translateX: x },
         { translateY: y },
-        { scale: appear * (1 + prox * 0.1) },
+        { scale: appear * homeBoost * scrubBoost },
       ],
     };
   });
@@ -225,15 +231,45 @@ const DialPod = React.forwardRef(function DialPod(
         [0, 1],
         ['rgba(217, 165, 28, 0.4)', 'rgba(255, 248, 236, 0.9)']
       ),
-      transform: [{ scale: 1 + glow * 0.05 }],
+      transform: [{ scale: 1 + glow * (isHome ? 0.08 : 0.05) }],
+    };
+  });
+
+  // Tab name while holding + wiping — fades in on the nearest pod
+  const labelStyle = useAnimatedStyle(() => {
+    const scrub = ctx?.scrubbing.value ?? 0;
+    const scrubAng = ctx?.scrubAngle.value ?? -Math.PI / 2;
+    const prox = podProximity(index, scrubAng, scrub);
+    const show = scrub * prox;
+    return {
+      opacity: show,
+      transform: [
+        { translateY: interpolate(show, [0, 1], [-6, 0], Extrapolation.CLAMP) },
+        { scale: 0.92 + show * 0.08 },
+      ],
     };
   });
 
   return (
     <Animated.View
       pointerEvents={ctx?.isOpen && !ctx.isScrubbing ? 'auto' : 'none'}
-      style={[styles.podWrap, podStyle]}
+      style={[
+        styles.podWrap,
+        {
+          width: size,
+          height: size,
+          left: DIAL_R - size / 2,
+          top: DIAL_R - size / 2,
+        },
+        isHome && styles.podWrapHome,
+        podStyle,
+      ]}
     >
+      <Animated.View pointerEvents="none" style={[styles.podLabelWrap, labelStyle]}>
+        <Text style={[styles.podLabelText, isHome && styles.podLabelTextHome]}>
+          {label}
+        </Text>
+      </Animated.View>
       <Pressable
         ref={ref}
         {...props}
@@ -244,10 +280,25 @@ const DialPod = React.forwardRef(function DialPod(
         accessibilityRole="tab"
         accessibilityLabel={label}
         accessibilityState={{ selected: !!isFocused }}
-        style={styles.podHit}
+        style={{ width: size, height: size }}
       >
-        <Animated.View style={[styles.pod, faceStyle]}>
-          <Icon size={17} color="#F8F0E4" strokeWidth={2.1} />
+        <Animated.View
+          style={[
+            styles.pod,
+            {
+              width: size,
+              height: size,
+              borderRadius: size / 2,
+              borderWidth: isHome ? 2.5 : 1.5,
+            },
+            faceStyle,
+          ]}
+        >
+          <Icon
+            size={isHome ? 24 : 17}
+            color="#F8F0E4"
+            strokeWidth={isHome ? 2.4 : 2.1}
+          />
           {badge !== undefined && (
             <View style={styles.badge}>
               <Animated.Text style={styles.badgeText}>
@@ -305,18 +356,22 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
   const closeDial = useCallback(() => {
     scrubbing.value = 0;
     setIsScrubbing(false);
-    open.value = withSpring(0, SPRING_CLOSE);
-    spin.value = withTiming(0, {
-      duration: 260,
+    open.value = withTiming(0, {
+      duration: 180,
       easing: Easing.in(Easing.cubic),
     });
-    setTimeout(() => setIsOpen(false), 280);
+    spin.value = withTiming(0, {
+      duration: 180,
+      easing: Easing.in(Easing.cubic),
+    });
+    setTimeout(() => setIsOpen(false), 190);
   }, [open, scrubbing, spin]);
 
   const selectIndex = useCallback(
     (navigate: () => void) => {
+      // Navigate first so the destination paints under a closing dial
       navigate();
-      setTimeout(() => closeDial(), 60);
+      closeDial();
     },
     [closeDial]
   );
@@ -359,21 +414,22 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
       setIsScrubbing(false);
       if (index >= 0 && index < TAB_COUNT) {
         const href = TAB_HREFS[index];
-        if (href !== pathname) {
-          // Tab switches replace so the hub history stays intentional.
-          router.replace(href);
-        }
         Vibration.vibrate(10);
-        // Soft settle onto the chosen pod, then close
-        scrubAngle.value = withTiming(podAngle(index), { duration: 120 });
-        open.value = withTiming(1, { duration: 70 }, () => {
-          open.value = withSpring(0, SPRING_CLOSE);
-        });
-        spin.value = withTiming(0, {
-          duration: 240,
+        if (href !== pathname) {
+          // navigate keeps tab screens warm; replace caused remount lag
+          router.navigate(href);
+        }
+        // Snap dial shut immediately — don't wait on settle/spring
+        scrubAngle.value = podAngle(index);
+        open.value = withTiming(0, {
+          duration: 160,
           easing: Easing.in(Easing.cubic),
         });
-        setTimeout(() => setIsOpen(false), 300);
+        spin.value = withTiming(0, {
+          duration: 160,
+          easing: Easing.in(Easing.cubic),
+        });
+        setTimeout(() => setIsOpen(false), 170);
         return;
       }
       closeDial();
@@ -685,10 +741,36 @@ const styles = StyleSheet.create({
     left: DIAL_R - POD_SIZE / 2,
     top: DIAL_R - POD_SIZE / 2,
     zIndex: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  podHit: {
-    width: POD_SIZE,
-    height: POD_SIZE,
+  podWrapHome: {
+    zIndex: 6,
+  },
+  podLabelWrap: {
+    position: 'absolute',
+    // Sit toward dial center so top-arc labels stay on-face
+    top: '100%',
+    marginTop: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(43, 26, 21, 0.95)',
+    borderWidth: 1,
+    borderColor: 'rgba(217, 165, 28, 0.55)',
+    minWidth: 52,
+    alignItems: 'center',
+    zIndex: 8,
+  },
+  podLabelText: {
+    color: '#FFF8EC',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+  podLabelTextHome: {
+    fontSize: 12,
+    letterSpacing: 0.4,
   },
   pod: {
     width: POD_SIZE,

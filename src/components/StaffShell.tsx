@@ -14,6 +14,7 @@ import {
   fetchActiveOrders,
   fetchMenuCatalog,
   fetchMyWaiterOrders,
+  fetchPaymentMethods,
   fetchTables,
   isStaffUser,
   placeWaiterOrder,
@@ -31,14 +32,6 @@ import type {
 } from "@/types";
 
 type Tab = "pos" | "mine" | "orders";
-
-const TILL_METHODS: PaymentMethod[] = [
-  "cod",
-  "jazzcash",
-  "easypaisa",
-  "jazzcash_transfer",
-  "easypaisa_transfer",
-];
 
 function payLabel(m?: string | null) {
   switch (m) {
@@ -142,23 +135,35 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
   const [guestName, setGuestName] = useState("");
   const [payWhen, setPayWhen] = useState<"now" | "later">("later");
   const [payMethod, setPayMethod] = useState<PaymentMethod>("cod");
+  const [tillMethods, setTillMethods] = useState<PaymentMethod[]>(["cod"]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
 
   useEffect(() => {
-    void Promise.all([fetchTables(), fetchMenuCatalog()])
-      .then(([t, catalog]) => {
+    void Promise.all([
+      fetchTables(),
+      fetchMenuCatalog(),
+      fetchPaymentMethods(),
+    ])
+      .then(([t, catalog, pays]) => {
         setTables(t.filter((x) => x.is_active));
         const list = (
           Array.isArray(catalog.menuItems) ? catalog.menuItems : []
         ) as MenuItem[];
         setItems(list.filter((i) => i.is_available !== false));
+        const till = pays.till_methods?.length
+          ? pays.till_methods
+          : (["cod"] as PaymentMethod[]);
+        setTillMethods(till);
+        if (!till.includes(payMethod)) setPayMethod(till[0] || "cod");
       })
       .catch(() => {
         setTables([]);
         setItems([]);
+        setTillMethods(["cod"]);
       });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once
   }, []);
 
   const total = cart.reduce((s, l) => s + l.price * l.qty, 0);
@@ -331,7 +336,7 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
         {payWhen === "now" ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.payWhenRow}>
-              {TILL_METHODS.map((m) => (
+              {tillMethods.map((m) => (
                 <Pressable
                   key={m}
                   style={[styles.payChip, payMethod === m && styles.payChipOn]}
@@ -375,6 +380,7 @@ function WaiterPosPanel({ onPlaced }: { onPlaced: () => void }) {
 
 function MyWaiterOrdersPanel() {
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [tillMethods, setTillMethods] = useState<PaymentMethod[]>(["cod"]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -383,7 +389,14 @@ function MyWaiterOrdersPanel() {
   const load = useCallback(async () => {
     setError("");
     try {
-      setOrders(await fetchMyWaiterOrders());
+      const [list, pays] = await Promise.all([
+        fetchMyWaiterOrders(),
+        fetchPaymentMethods(),
+      ]);
+      setOrders(list);
+      setTillMethods(
+        pays.till_methods?.length ? pays.till_methods : ["cod"]
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load your orders");
     } finally {
@@ -474,7 +487,7 @@ function MyWaiterOrdersPanel() {
                   : "Change method to reprint with new tax"}
               </Text>
               <View style={styles.payWhenRow}>
-                {TILL_METHODS.map((m) => (
+                {tillMethods.map((m) => (
                   <Pressable
                     key={m}
                     style={[

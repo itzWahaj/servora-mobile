@@ -7,6 +7,11 @@
     "icon": "./assets/images/icon.png",
     "scheme": "foodieslounge",
     "userInterfaceStyle": "light",
+    "androidStatusBar": {
+      "barStyle": "dark-content",
+      "backgroundColor": "#FFFCF7",
+      "translucent": false
+    },
     "ios": {
       "icon": "./assets/expo.icon"
     },

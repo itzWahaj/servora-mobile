@@ -56,13 +56,13 @@ export function useAndroidBackNavigation(options: Options = {}) {
 
       const previous = useNavHistoryStore.getState().popToPrevious();
       if (previous != null) {
-        router.replace(previous);
+        router.navigate(previous);
         return true;
       }
 
       if (!isHomePath(pathname || "/")) {
         useNavHistoryStore.getState().reset();
-        router.replace("/");
+        router.navigate("/");
         return true;
       }
 

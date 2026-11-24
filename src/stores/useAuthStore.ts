@@ -14,6 +14,7 @@ import {
   setDefaultAddress,
 } from "@/lib/api";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
+import { usePrefsStore } from "@/stores/usePrefsStore";
 import type { GuestDeliveryDraft } from "@/types";
 
 interface AuthState {
@@ -185,6 +186,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   logout: async () => {
     await apiLogout();
     useFavoritesStore.getState().clear();
+    usePrefsStore.getState().resetFulfillmentSetup();
     set({
       customer: null,
       addresses: [],

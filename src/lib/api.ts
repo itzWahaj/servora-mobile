@@ -505,6 +505,8 @@ function mapRestaurantStatus(raw: Record<string, unknown>): RestaurantStatus {
  */
 export type PaymentMethodsPayload = {
   methods: import("@/types").PaymentMethod[];
+  /** Admin-enabled till options (Cash always included). */
+  till_methods: import("@/types").PaymentMethod[];
   details: Partial<
     Record<
       import("@/types").PaymentMethod,
@@ -526,16 +528,20 @@ export async function fetchPaymentMethods(): Promise<PaymentMethodsPayload> {
   try {
     const data = await apiFetch<{
       methods?: string[];
+      till_methods?: string[];
       details?: Record<string, import("@/types").PaymentMethodDetails>;
     }>(`/api/restaurant/${slug}/payment-methods/`);
-    const methods = (data.methods || [])
-      .map(String)
-      .filter((m): m is import("@/types").PaymentMethod =>
-        ALLOWED_PAYMENT_METHODS.has(m)
-      );
+    const filterMethods = (list: string[] | undefined) =>
+      (list || [])
+        .map(String)
+        .filter((m): m is import("@/types").PaymentMethod =>
+          ALLOWED_PAYMENT_METHODS.has(m)
+        );
+    const methods = filterMethods(data.methods);
+    const till_methods = filterMethods(data.till_methods);
     const details: PaymentMethodsPayload["details"] = {};
     const rawDetails = data.details || {};
-    for (const method of methods) {
+    for (const method of [...methods, ...till_methods]) {
       const row = rawDetails[method];
       if (row?.account_number) {
         details[method] = {
@@ -547,10 +553,11 @@ export async function fetchPaymentMethods(): Promise<PaymentMethodsPayload> {
     }
     return {
       methods: methods.length ? methods : ["cod"],
+      till_methods: till_methods.length ? till_methods : ["cod"],
       details,
     };
   } catch {
-    return { methods: ["cod"], details: {} };
+    return { methods: ["cod"], till_methods: ["cod"], details: {} };
   }
 }
 

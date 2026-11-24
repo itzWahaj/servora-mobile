@@ -1,7 +1,7 @@
 """Bake launcher icons from tenants/<slug>/logo.jpg|png into icon assets.
 
-Launcher tiles use the graphic mark (cropped tight, scaled large).
-Full wordmark is kept for splash / favicon where there is more room.
+Uses the full restaurant logo (wordmark + emblem) for launcher tiles,
+favicon, and splash — same asset as the dashboard / in-app brand.
 """
 from __future__ import annotations
 
@@ -138,36 +138,34 @@ def bake(slug: str) -> None:
         raise SystemExit(f"No logo found in {out_dir}")
 
     logo = Image.open(src).convert("RGBA")
-    mark = crop_launcher_mark(logo)
     full = crop_content(logo)
 
-    # Home-screen / adaptive: big mark, little padding.
-    fit_on_canvas(mark, 1024, 0.94).convert("RGB").save(
+    # Home-screen / adaptive: full logo with padding inside the mask.
+    fit_on_canvas(full, 1024, 0.72).convert("RGB").save(
         out_dir / "icon.png", "PNG", optimize=True
     )
-    # Android adaptive safe zone is ~66%; keep mark inside it but large.
-    fit_on_canvas(mark, 1024, 0.78, transparent=True).save(
+    # Android adaptive safe zone is ~66%; keep clear inset from the mask.
+    fit_on_canvas(full, 1024, 0.58, transparent=True).save(
         out_dir / "android-icon-foreground.png", "PNG", optimize=True
     )
     Image.new("RGB", (1024, 1024), BG[:3]).save(
         out_dir / "android-icon-background.png", "PNG", optimize=True
     )
 
-    mono_src = fit_on_canvas(mark, 1024, 0.78, transparent=True)
+    mono_src = fit_on_canvas(full, 1024, 0.58, transparent=True)
     alpha = mono_src.split()[-1]
     mono = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
     fill = Image.new("RGBA", (1024, 1024), (45, 30, 20, 255))
     mono.paste(fill, (0, 0), alpha)
     mono.save(out_dir / "android-icon-monochrome.png", "PNG", optimize=True)
 
-    # Splash / favicon can keep the full brand lockup.
     fit_on_canvas(full, 512, 0.9).convert("RGB").save(
         out_dir / "favicon.png", "PNG", optimize=True
     )
     fit_on_canvas(full, 512, 0.82, transparent=True).save(
         out_dir / "splash-icon.png", "PNG", optimize=True
     )
-    print(f"Baked icons for {slug} from {src.name} (mark {mark.size}, full {full.size})")
+    print(f"Baked icons for {slug} from {src.name} (full logo {full.size})")
 
 
 if __name__ == "__main__":

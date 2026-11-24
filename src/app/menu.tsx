@@ -38,7 +38,9 @@ import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { MenuSkeletonList } from "@/components/Skeleton";
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { ScreenTransition } from "@/components/ScreenTransition";
 import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import {
   AddToCartFlyOverlay,
   measureCenter,
@@ -90,6 +92,7 @@ export default function MenuScreen() {
   const addItem = useCartStore((s) => s.addItem);
   const itemCount = useCartStore((s) => s.getItemCount());
   const favoriteIds = useFavoritesStore((s) => s.ids);
+  const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
   const recentSearches = usePrefsStore((s) => s.recentSearches);
   const addRecentSearch = usePrefsStore((s) => s.addRecentSearch);
   const clearRecentSearches = usePrefsStore((s) => s.clearRecentSearches);
@@ -97,6 +100,11 @@ export default function MenuScreen() {
   useEffect(() => {
     void fetchMenu();
   }, [fetchMenu]);
+
+  const onPullRefresh = useCallback(async () => {
+    await Promise.all([fetchMenu({ force: true }), syncFavorites()]);
+  }, [fetchMenu, syncFavorites]);
+  const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
   const filteredItems = useMemo(() => {
     return (menuItems ?? []).filter((item) => {
@@ -231,6 +239,7 @@ export default function MenuScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
+      <ScreenTransition>
       <ScreenHeader
         title="Menu"
         subtitle="Pizza, fries, rolls & more"
@@ -408,13 +417,7 @@ export default function MenuScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={isLoading && menuItems.length > 0}
-            onRefresh={() => void fetchMenu({ force: true })}
-            tintColor="#3A2018"
-          />
-        }
+        refreshControl={<RefreshControl {...refreshControlProps} />}
       >
         {isLoading && menuItems.length === 0 ? (
           <MenuSkeletonList />
@@ -648,6 +651,7 @@ export default function MenuScreen() {
           setFlights((prev) => prev.filter((f) => f.id !== id))
         }
       />
+      </ScreenTransition>
     </SafeAreaView>
   );
 }

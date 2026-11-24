@@ -1,11 +1,14 @@
 import { useEffect } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { StyleSheet, useColorScheme, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import * as SystemUI from 'expo-system-ui';
+import { StatusBar as RNStatusBar, StyleSheet, useColorScheme, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { AuthGate } from '@/components/AuthGate';
+import { FulfillmentGate } from '@/components/FulfillmentGate';
 import AppAlert from '@/components/AppAlert';
 import AppTabs from '@/components/app-tabs';
 import { StaffShell } from '@/components/StaffShell';
@@ -18,6 +21,8 @@ import { isStaffUser } from '@/lib/api';
 
 SplashScreen.preventAutoHideAsync();
 
+const BRAND_BG = '#FFFCF7';
+
 export default function TabLayout() {
   const colorScheme = useColorScheme();
   const hydrateAuth = useAuthStore((s) => s.hydrate);
@@ -27,6 +32,10 @@ export default function TabLayout() {
   const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
   const authReady = useAuthStore((s) => s.authReady);
   const customer = useAuthStore((s) => s.customer);
+  const selectedAddress = useAuthStore((s) => s.selectedAddress);
+  const prefsHydrated = usePrefsStore((s) => s.hydrated);
+  const orderType = usePrefsStore((s) => s.orderType);
+  const fulfillmentSetupDone = usePrefsStore((s) => s.fulfillmentSetupDone);
 
   useEffect(() => {
     void hydrateAuth();
@@ -36,13 +45,38 @@ export default function TabLayout() {
     void fetchStatus({ force: true });
   }, [hydrateAuth, hydrateCart, hydrateFavorites, hydratePrefs, fetchStatus]);
 
+  // Keep clock / wifi / battery visible (splash Modal can hide them on Android).
+  useEffect(() => {
+    RNStatusBar.setHidden(false);
+    RNStatusBar.setBarStyle('dark-content');
+    const sb = RNStatusBar as typeof RNStatusBar & {
+      setBackgroundColor?: (color: string, animated?: boolean) => void;
+      setTranslucent?: (translucent: boolean) => void;
+    };
+    sb.setBackgroundColor?.(BRAND_BG, true);
+    sb.setTranslucent?.(false);
+    void SystemUI.setBackgroundColorAsync(BRAND_BG);
+  }, []);
+
+  const needsFulfillmentGate =
+    prefsHydrated &&
+    (!fulfillmentSetupDone ||
+      (orderType === 'delivery' && !selectedAddress));
+
   return (
     <GestureHandlerRootView style={styles.root}>
       <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
         <View style={styles.root}>
+          <StatusBar style="dark" hidden={false} />
           {authReady ? (
             customer ? (
-              isStaffUser(customer) ? <StaffShell /> : <AppTabs />
+              isStaffUser(customer) ? (
+                <StaffShell />
+              ) : needsFulfillmentGate ? (
+                <FulfillmentGate />
+              ) : (
+                <AppTabs />
+              )
             ) : (
               <AuthGate />
             )

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   TextInput,
   ActivityIndicator,
   Modal,
+  RefreshControl,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -28,8 +29,10 @@ import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { fetchLoyalty } from "@/lib/api";
 import { TENANT } from "@/constants/tenant";
 import { errorMessage, showAlert } from "@/stores/useAlertStore";
+import { ScreenTransition } from "@/components/ScreenTransition";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useCallRestaurant } from "@/components/CallRestaurantModal";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import {
   cityFromAddress,
   formatOperatingHours,
@@ -46,9 +49,30 @@ export default function ProfileScreen() {
   const restaurant = useRestaurantStore((s) => s.restaurant);
   const favoriteCount = useFavoritesStore((s) => s.ids.length);
   const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
+  const refreshAddresses = useAuthStore((s) => s.refreshAddresses);
+  const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
 
   const [notifications, setNotifications] = useState(true);
   const [loyalty, setLoyalty] = useState<LoyaltySummary | null>(null);
+
+  const loadLoyalty = useCallback(async () => {
+    if (!customer) {
+      setLoyalty(null);
+      return;
+    }
+    try {
+      setLoyalty(await fetchLoyalty());
+    } catch {
+      setLoyalty({
+        loyalty_points: customer.loyalty_points ?? 0,
+        loyalty_tier: customer.tier,
+        orders_count: customer.orders_count ?? 0,
+        lifetime_spend: customer.lifetime_spend ?? 0,
+        favorites_count: customer.favorites_count ?? favoriteCount,
+        points_per_rupees: 100,
+      });
+    }
+  }, [customer, favoriteCount]);
 
   React.useEffect(() => {
     if (!customer) {
@@ -56,19 +80,18 @@ export default function ProfileScreen() {
       return;
     }
     void syncFavorites();
-    void fetchLoyalty()
-      .then(setLoyalty)
-      .catch(() =>
-        setLoyalty({
-          loyalty_points: customer.loyalty_points ?? 0,
-          loyalty_tier: customer.tier,
-          orders_count: customer.orders_count ?? 0,
-          lifetime_spend: customer.lifetime_spend ?? 0,
-          favorites_count: customer.favorites_count ?? favoriteCount,
-          points_per_rupees: 100,
-        })
-      );
-  }, [customer, syncFavorites, favoriteCount]);
+    void loadLoyalty();
+  }, [customer, syncFavorites, loadLoyalty]);
+
+  const onPullRefresh = useCallback(async () => {
+    await Promise.all([
+      refreshAddresses(),
+      syncFavorites(),
+      fetchStatus({ force: true }),
+      loadLoyalty(),
+    ]);
+  }, [fetchStatus, loadLoyalty, refreshAddresses, syncFavorites]);
+  const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
   const points = loyalty?.loyalty_points ?? customer?.loyalty_points ?? 0;
   const tier = loyalty?.loyalty_tier ?? customer?.tier ?? "Member";
@@ -122,6 +145,7 @@ export default function ProfileScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
+      <ScreenTransition>
       <ScreenHeader
         title="Profile"
         subtitle={customer?.name || "Signed in"}
@@ -131,6 +155,7 @@ export default function ProfileScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl {...refreshControlProps} />}
       >
         <View style={styles.profileCard}>
           <View style={styles.avatar}>
@@ -396,6 +421,7 @@ export default function ProfileScreen() {
         </View>
       </Modal>
       {callModal}
+      </ScreenTransition>
     </SafeAreaView>
   );
 }

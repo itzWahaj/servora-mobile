@@ -7,7 +7,7 @@ import {
   Image,
   StyleSheet,
   Linking,
-  ActivityIndicator,
+  RefreshControl,
   type GestureResponderEvent,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -40,7 +40,10 @@ import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { HomeSearch, HomeSearchButton } from "@/components/HomeSearch";
 import { ScreenHeader } from "@/components/ScreenHeader";
+import { ScreenTransition } from "@/components/ScreenTransition";
+import { HomeSkeleton } from "@/components/Skeleton";
 import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
+import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import {
   AddToCartFlyOverlay,
   measureCenter,
@@ -78,6 +81,8 @@ export default function HomeScreen() {
 
   const customer = useAuthStore((s) => s.customer);
   const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
+  const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
+  const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
 
   useEffect(() => {
     void fetchMenu();
@@ -86,6 +91,17 @@ export default function HomeScreen() {
   useEffect(() => {
     if (customer) void fetchMyOrders();
   }, [customer, fetchMyOrders]);
+
+  const onPullRefresh = useCallback(async () => {
+    await Promise.all([
+      fetchMenu({ force: true }),
+      fetchStatus({ force: true }),
+      customer ? fetchMyOrders({ force: true }) : Promise.resolve(),
+      syncFavorites(),
+    ]);
+  }, [customer, fetchMenu, fetchMyOrders, fetchStatus, syncFavorites]);
+
+  const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
   const restaurantCity = cityFromAddress(restaurant?.address);
   const restaurantHours = formatOperatingHours(restaurant?.operating_hours);
@@ -189,13 +205,13 @@ export default function HomeScreen() {
     setCustomizingItem(item);
   };
 
+  const menuBooting = isLoading && menuItems.length === 0;
   const showMenuStatus =
-    (isLoading && menuItems.length === 0) ||
-    !!error ||
-    (!isLoading && menuItems.length === 0);
+    !!error || (!isLoading && menuItems.length === 0);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
+      <ScreenTransition>
       <ScreenHeader
         right={
           <View style={styles.headerActions}>
@@ -243,6 +259,7 @@ export default function HomeScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl {...refreshControlProps} />}
       >
         {/* Brand hero */}
         <View style={styles.promoBanner}>
@@ -277,14 +294,13 @@ export default function HomeScreen() {
           />
         </View>
 
+        {menuBooting ? (
+          <HomeSkeleton />
+        ) : (
+          <>
         {showMenuStatus && (
           <View style={styles.menuStatusBox}>
-            {isLoading && menuItems.length === 0 ? (
-              <>
-                <ActivityIndicator color="#3A2018" />
-                <Text style={styles.menuStatusText}>Loading menu…</Text>
-              </>
-            ) : error ? (
+            {error ? (
               <>
                 <Text style={styles.menuStatusError}>{error}</Text>
                 <Pressable
@@ -522,6 +538,8 @@ export default function HomeScreen() {
             <ChevronRight size={18} color="#3A2018" />
           </Pressable>
         ) : null}
+          </>
+        )}
       </ScrollView>
 
       {/* Floating Cart CTA (appears when items in cart) */}
@@ -574,6 +592,7 @@ export default function HomeScreen() {
           setFlights((prev) => prev.filter((f) => f.id !== id))
         }
       />
+      </ScreenTransition>
     </SafeAreaView>
   );
 }

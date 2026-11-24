@@ -76,6 +76,8 @@ npm run tenants
 
 ## Step 2 — Build that restaurant’s APK
 
+### Local (device / emulator)
+
 ```bash
 npm run android:tenant -- foodies-lounge
 ```
@@ -86,7 +88,28 @@ or
 npm run android:tenant -- spice-route
 ```
 
-That’s it. The script bakes the id/slug into the app and builds Android.
+### Cloud APK (EAS) — same tenant bake-ins
+
+```bash
+npm run eas:tenant -- foodies-lounge
+```
+
+That command:
+
+1. Loads `tenants.json` for that slug (`id`, name, package, scheme)
+2. Fetches `logo_url` and bakes the launcher icon
+3. Writes those `EXPO_PUBLIC_*` values into the EAS `tenant` profile
+4. Runs `eas build -p android --profile tenant` (APK)
+
+Useful flags:
+
+```bash
+npm run eas:tenant -- foodies-lounge --skip-icons
+npm run eas:tenant -- foodies-lounge --profile preview
+npm run eas:tenant -- foodies-lounge --local
+```
+
+Do **not** run bare `eas build -p android --profile production` for a guest APK — it won’t lock the restaurant. Always use `eas:tenant` with a slug.
 
 ---
 

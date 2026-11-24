@@ -1,0 +1,45 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "tenant": {
+      "extends": "production",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_MENU_API_URL": "http://187.53.140.138:8003",
+        "EXPO_PUBLIC_RESTAURANT_ID": "1",
+        "EXPO_PUBLIC_RESTAURANT_SLUG": "foodies-lounge",
+        "EXPO_PUBLIC_RESTAURANT_NAME": "The Foodie's Lounge",
+        "EXPO_PUBLIC_ANDROID_PACKAGE": "com.flashiptechnologies.foodieslounge",
+        "EXPO_PUBLIC_APP_SCHEME": "foodieslounge",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "934145926472-0rdv1pa5u8d904u78tdgq6dgcl2ltsvu.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "934145926472-6hnu5pu55mjo0j7bdvlll5584onkota5.apps.googleusercontent.com"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}

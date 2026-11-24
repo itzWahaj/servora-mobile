@@ -211,7 +211,7 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenTransition>
+      <ScreenTransition route="/">
       <ScreenHeader
         right={
           <View style={styles.headerActions}>
@@ -287,10 +287,10 @@ export default function HomeScreen() {
             </Pressable>
           </View>
           <Image
-            source={{
-              uri: "https://images.unsplash.com/photo-1513104890138-7c749659a591?w=600&auto=format&fit=crop&q=80",
-            }}
+            source={logo}
             style={styles.promoImage}
+            resizeMode="cover"
+            accessibilityLabel={`${restaurantShortName} hero`}
           />
         </View>
 

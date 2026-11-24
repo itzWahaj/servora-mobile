@@ -12,7 +12,7 @@ import {
 export { parsePhoneNumbers };
 
 /** Floating call action — shown on every tab, off the bottom-center dial. */
-export function QuickCallFab() {
+export function QuickCallFab({ blocked = false }: { blocked?: boolean }) {
   const insets = useSafeAreaInsets();
   const restaurant = useRestaurantStore((s) => s.restaurant);
   const phone = restaurant?.phone?.trim() || "";
@@ -25,12 +25,13 @@ export function QuickCallFab() {
 
   return (
     <View
-      pointerEvents="box-none"
+      pointerEvents={blocked ? "none" : "box-none"}
       style={[styles.wrap, { bottom: Math.max(insets.bottom, 14) + 4 }]}
     >
       <Pressable
-        style={styles.fab}
+        style={[styles.fab, blocked && styles.fabBlocked]}
         onPress={startCall}
+        disabled={blocked}
         accessibilityLabel="Call restaurant"
       >
         <Phone size={20} color="#FFFFFF" strokeWidth={2.5} />
@@ -58,5 +59,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.28,
     shadowRadius: 14,
     elevation: 6,
+  },
+  fabBlocked: {
+    opacity: 0.35,
   },
 });

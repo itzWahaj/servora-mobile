@@ -34,6 +34,10 @@ import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { TENANT } from "@/constants/tenant";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { OrderStatus, CustomerOrder } from "@/types";
+import {
+  paymentMethodLabel,
+  paymentStatusLabel,
+} from "@/lib/orderPaymentLabels";
 
 function liveLabel(
   status: "offline" | "connecting" | "live" | "polling"
@@ -317,6 +321,46 @@ function ActiveOrderCard({
           </View>
         )}
 
+      <View style={styles.paymentRow}>
+        <Text style={styles.paymentMethod}>
+          {paymentMethodLabel(order.payment_method)}
+        </Text>
+        {(() => {
+          const pay = paymentStatusLabel(order.payment_status);
+          return (
+            <View
+              style={[
+                styles.paymentBadge,
+                pay.tone === "ok" && styles.paymentBadgeOk,
+                pay.tone === "warn" && styles.paymentBadgeWarn,
+                pay.tone === "bad" && styles.paymentBadgeBad,
+              ]}
+            >
+              <Text style={styles.paymentBadgeText}>{pay.label}</Text>
+            </View>
+          );
+        })()}
+      </View>
+
+      {order.rider?.name ? (
+        <View style={styles.riderBlock}>
+          <Text style={styles.riderTitle}>Rider</Text>
+          <Text style={styles.riderName}>{order.rider.name}</Text>
+          {order.rider.phone ? (
+            <Text style={styles.riderPhone}>{order.rider.phone}</Text>
+          ) : null}
+          <Text style={styles.riderHint}>
+            Live map tracking arrives when the kitchen shares rider GPS.
+          </Text>
+        </View>
+      ) : order.order_type === "delivery" &&
+        order.status === "out_for_delivery" ? (
+        <Text style={styles.riderHintSolo}>
+          Rider details appear here once assigned. Use Open in Maps for your
+          delivery pin.
+        </Text>
+      ) : null}
+
       <View style={styles.activeItemsSummary}>
         <Text style={styles.summaryTitle}>Ordered Items:</Text>
         {order.items.map((item, i) => (
@@ -339,6 +383,7 @@ function ActiveOrderCard({
 export default function OrdersScreen() {
   const router = useRouter();
   const activeOrder = useOrderStore((s) => s.activeOrder);
+  const activeOrders = useOrderStore((s) => s.activeOrders);
   const pastOrders = useOrderStore((s) => s.pastOrders);
   const isLoading = useOrderStore((s) => s.isLoading);
   const liveStatus = useOrderStore((s) => s.liveStatus);
@@ -373,12 +418,14 @@ export default function OrdersScreen() {
     router.push("/cart");
   };
 
+  const liveActive =
+    activeOrders.length > 0 ? activeOrders : activeOrder ? [activeOrder] : [];
   const ordersBooting =
-    isLoading && !activeOrder && pastOrders.length === 0;
+    isLoading && liveActive.length === 0 && pastOrders.length === 0;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenTransition>
+      <ScreenTransition route="/orders">
       <ScreenHeader
         title="Orders"
         subtitle="Live kitchen updates"
@@ -408,8 +455,14 @@ export default function OrdersScreen() {
           <OrdersSkeleton />
         ) : (
           <>
-        {activeOrder ? (
-          <ActiveOrderCard order={activeOrder} feedStatus={liveStatus} />
+        {liveActive.length > 0 ? (
+          liveActive.map((order) => (
+            <ActiveOrderCard
+              key={order.id}
+              order={order}
+              feedStatus={liveStatus}
+            />
+          ))
         ) : (
           <View style={styles.noActiveCard}>
             <Clock size={32} color="#D9A51C" />
@@ -654,6 +707,57 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "800",
     color: "#3A2018",
+  },
+  paymentRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 10,
+  },
+  paymentMethod: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#3A2018",
+    flex: 1,
+  },
+  paymentBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "#E9DED5",
+  },
+  paymentBadgeOk: { backgroundColor: "#D8F0C8" },
+  paymentBadgeWarn: { backgroundColor: "#F5E6B8" },
+  paymentBadgeBad: { backgroundColor: "#F5D0CB" },
+  paymentBadgeText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#2B1A15",
+    letterSpacing: 0.2,
+  },
+  riderBlock: {
+    backgroundColor: "#F8F1E8",
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 10,
+    gap: 2,
+  },
+  riderTitle: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#806D63",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+  },
+  riderName: { fontSize: 14, fontWeight: "800", color: "#2B1A15" },
+  riderPhone: { fontSize: 12, color: "#3A2018", fontWeight: "600" },
+  riderHint: { fontSize: 11, color: "#806D63", marginTop: 4, lineHeight: 15 },
+  riderHintSolo: {
+    fontSize: 11,
+    color: "#806D63",
+    marginBottom: 10,
+    lineHeight: 15,
   },
   activeItemsSummary: {
     backgroundColor: "#F5EDE4",

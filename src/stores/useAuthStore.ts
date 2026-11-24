@@ -12,6 +12,7 @@ import {
   logout as apiLogout,
   register as apiRegister,
   setDefaultAddress,
+  setSessionInvalidatedHandler,
 } from "@/lib/api";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
@@ -63,6 +64,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   authError: null,
 
   hydrate: async () => {
+    // Keep UI in sync when API refresh fails mid-session
+    setSessionInvalidatedHandler(() => {
+      useFavoritesStore.getState().clear();
+      usePrefsStore.getState().resetFulfillmentSetup();
+      set({
+        customer: null,
+        addresses: [],
+        selectedAddress: null,
+        authError: null,
+      });
+    });
     const token = await getAccessToken();
     if (!token) {
       set({

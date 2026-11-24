@@ -5,7 +5,6 @@ import {
   ScrollView,
   Pressable,
   StyleSheet,
-  Switch,
   Linking,
   TextInput,
   ActivityIndicator,
@@ -26,9 +25,9 @@ import {
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
-import { fetchLoyalty } from "@/lib/api";
+import { deleteAccount, fetchLoyalty } from "@/lib/api";
 import { TENANT } from "@/constants/tenant";
-import { errorMessage, showAlert } from "@/stores/useAlertStore";
+import { errorMessage, showAlert, showConfirm } from "@/stores/useAlertStore";
 import { ScreenTransition } from "@/components/ScreenTransition";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useCallRestaurant } from "@/components/CallRestaurantModal";
@@ -52,7 +51,6 @@ export default function ProfileScreen() {
   const refreshAddresses = useAuthStore((s) => s.refreshAddresses);
   const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
 
-  const [notifications, setNotifications] = useState(true);
   const [loyalty, setLoyalty] = useState<LoyaltySummary | null>(null);
 
   const loadLoyalty = useCallback(async () => {
@@ -104,6 +102,9 @@ export default function ProfileScreen() {
   const [addrLine, setAddrLine] = useState("");
   const [addrCity, setAddrCity] = useState("");
   const [addrSaving, setAddrSaving] = useState(false);
+  const [deleteModal, setDeleteModal] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const contactPhone = restaurant?.phone || "";
   const contactAddress = restaurant?.address || "";
@@ -145,7 +146,7 @@ export default function ProfileScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenTransition>
+      <ScreenTransition route="/profile">
       <ScreenHeader
         title="Profile"
         subtitle={customer?.name || "Signed in"}
@@ -311,24 +312,66 @@ export default function ProfileScreen() {
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Preferences</Text>
 
-          <View style={styles.settingRow}>
+          <Pressable
+            style={styles.settingRow}
+            onPress={() => {
+              void (async () => {
+                try {
+                  const {
+                    pushNotificationsAvailable,
+                    registerForPushNotifications,
+                  } = await import("@/lib/pushNotifications");
+                  if (!pushNotificationsAvailable()) {
+                    showAlert(
+                      "Push isn’t available in this build. Order updates still appear live on the Orders tab.",
+                      "Notifications"
+                    );
+                    return;
+                  }
+                  const token = await registerForPushNotifications();
+                  showAlert(
+                    token
+                      ? "Push alerts enabled. You’ll get order updates when the kitchen changes status (once the server accepts device tokens)."
+                      : "Permission wasn’t granted. You can still follow orders live in the app.",
+                    "Notifications"
+                  );
+                } catch (e) {
+                  showAlert(
+                    errorMessage(
+                      e,
+                      "Could not enable push. Updates still work on the Orders tab."
+                    ),
+                    "Notifications"
+                  );
+                }
+              })();
+            }}
+          >
             <View style={styles.settingLeft}>
               <Bell size={16} color="#806D63" />
               <Text style={styles.settingLabel}>
-                Order Status Push Notifications
+                Order Status Notifications
               </Text>
             </View>
-            <Switch
-              value={notifications}
-              onValueChange={setNotifications}
-              trackColor={{ false: "#E9DED5", true: "#D9A51C" }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
+            <Text style={styles.settingHint}>Tap to enable</Text>
+          </Pressable>
 
           <Pressable
             style={styles.settingRow}
-            onPress={() => Linking.openURL(facebookUrl)}
+            onPress={() => {
+              if (contactPhone) {
+                void startCall();
+                return;
+              }
+              if (facebookUrl) {
+                void Linking.openURL(facebookUrl);
+                return;
+              }
+              showAlert(
+                "No support phone or page is configured for this restaurant yet.",
+                "Support"
+              );
+            }}
           >
             <View style={styles.settingLeft}>
               <HelpCircle size={16} color="#806D63" />
@@ -337,27 +380,134 @@ export default function ProfileScreen() {
             <ChevronRight size={16} color="#806D63" />
           </Pressable>
 
-          <View style={[styles.settingRow, { borderBottomWidth: 0 }]}>
+          <Pressable
+            style={[styles.settingRow, { borderBottomWidth: 0 }]}
+            onPress={() => {
+              const fromEnv = (
+                process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || ""
+              ).trim();
+              const fromSite = (restaurant?.website || "").trim();
+              const url =
+                fromEnv ||
+                (fromSite
+                  ? fromSite.replace(/\/$/, "") + "/privacy"
+                  : `${TENANT.apiBaseUrl}/privacy/`);
+              void Linking.openURL(url).catch(() => {
+                showAlert(
+                  "Could not open the privacy policy. Ask the restaurant for their policy link.",
+                  "Privacy Policy"
+                );
+              });
+            }}
+          >
             <View style={styles.settingLeft}>
               <ShieldCheck size={16} color="#806D63" />
               <Text style={styles.settingLabel}>Privacy Policy & Terms</Text>
             </View>
             <ChevronRight size={16} color="#806D63" />
-          </View>
+          </Pressable>
         </View>
 
         {customer ? (
-          <Pressable
-            style={styles.logoutBtn}
-            onPress={() => {
-              void logout();
-            }}
-          >
-            <LogOut size={16} color="#D9362B" />
-            <Text style={styles.logoutText}>Sign Out</Text>
-          </Pressable>
+          <>
+            <Pressable
+              style={styles.logoutBtn}
+              onPress={() => {
+                void logout();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Sign out"
+            >
+              <LogOut size={16} color="#D9362B" />
+              <Text style={styles.logoutText}>Sign Out</Text>
+            </Pressable>
+            <Pressable
+              style={styles.deleteBtn}
+              onPress={() => {
+                showConfirm({
+                  title: "Delete account?",
+                  message:
+                    "This permanently removes your login for this restaurant. You’ll confirm with your password next.",
+                  confirmLabel: "Continue",
+                  cancelLabel: "Keep account",
+                  destructive: true,
+                  onConfirm: () => {
+                    setDeletePassword("");
+                    setDeleteModal(true);
+                  },
+                });
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Delete account"
+            >
+              <Text style={styles.deleteText}>Delete account</Text>
+            </Pressable>
+          </>
         ) : null}
       </ScrollView>
+
+      <Modal visible={deleteModal} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Confirm deletion</Text>
+              <Pressable
+                onPress={() => !deleteBusy && setDeleteModal(false)}
+                accessibilityLabel="Close"
+              >
+                <X size={20} color="#3A2018" />
+              </Pressable>
+            </View>
+            <Text style={styles.deleteModalCopy}>
+              Enter your current password to permanently delete this account.
+            </Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Current password"
+              placeholderTextColor="#806D63"
+              secureTextEntry
+              value={deletePassword}
+              onChangeText={setDeletePassword}
+              editable={!deleteBusy}
+              autoComplete="password"
+            />
+            <Pressable
+              style={[styles.deleteConfirmBtn, deleteBusy && { opacity: 0.6 }]}
+              disabled={deleteBusy || !deletePassword.trim()}
+              onPress={() => {
+                void (async () => {
+                  setDeleteBusy(true);
+                  try {
+                    await deleteAccount(deletePassword.trim());
+                    setDeleteModal(false);
+                    await logout();
+                    showAlert(
+                      "Your account has been deleted.",
+                      "Account deleted"
+                    );
+                  } catch (e) {
+                    showAlert(
+                      errorMessage(
+                        e,
+                        "Could not delete the account. Check your password or ask support."
+                      ),
+                      "Delete failed"
+                    );
+                  } finally {
+                    setDeleteBusy(false);
+                  }
+                })();
+              }}
+            >
+              {deleteBusy ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.deleteConfirmText}>Delete forever</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={addressModal} transparent animationType="slide">
         <View style={styles.modalOverlay}>
@@ -712,6 +862,11 @@ const styles = StyleSheet.create({
     color: "#2B1A15",
     fontWeight: "600",
   },
+  settingHint: {
+    fontSize: 11,
+    color: "#806D63",
+    fontWeight: "700",
+  },
   logoutBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -728,6 +883,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
     color: "#D9362B",
+  },
+  deleteBtn: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 12,
+    marginTop: 4,
+  },
+  deleteText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#806D63",
+    textDecorationLine: "underline",
+  },
+  deleteModalCopy: {
+    fontSize: 13,
+    color: "#5C463C",
+    lineHeight: 18,
+  },
+  deleteConfirmBtn: {
+    marginTop: 6,
+    backgroundColor: "#D9362B",
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: "center",
+  },
+  deleteConfirmText: {
+    color: "#FFFFFF",
+    fontWeight: "800",
+    fontSize: 14,
   },
   modalOverlay: {
     flex: 1,

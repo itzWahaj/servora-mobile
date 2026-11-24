@@ -116,6 +116,8 @@ module.exports = () => {
     return plugin;
   });
 
+  const usesCleartext = /^http:\/\//i.test(apiBaseUrl);
+
   return {
     ...base,
     name: restaurantName,
@@ -125,6 +127,17 @@ module.exports = () => {
       ...base.android,
       package: androidPackage,
       adaptiveIcon,
+      // Allow HTTP only while the baked API is still cleartext; drop when HTTPS is live
+      usesCleartextTraffic: usesCleartext,
+    },
+    ios: {
+      ...base.ios,
+      infoPlist: {
+        ...(base.ios?.infoPlist || {}),
+        NSAppTransportSecurity: usesCleartext
+          ? { NSAllowsArbitraryLoads: true }
+          : { NSAllowsArbitraryLoads: false },
+      },
     },
     web: {
       ...base.web,
@@ -140,6 +153,8 @@ module.exports = () => {
       apiBaseUrl,
       androidPackage,
       iconSource: icons.source,
+      privacyPolicyUrl:
+        process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || "",
       googleWebClientId:
         process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "",
       googleAndroidClientId:

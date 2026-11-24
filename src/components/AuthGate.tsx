@@ -28,13 +28,13 @@ import { useAuthStore } from "@/stores/useAuthStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { TENANT } from "@/constants/tenant";
 import { getTenantLogo } from "@/constants/tenantLogo";
-import { errorMessage } from "@/stores/useAlertStore";
+import { errorMessage, showAlert, showConfirm, useAlertStore } from "@/stores/useAlertStore";
+import { requestPasswordReset } from "@/lib/api";
 import {
   GoogleSignInCancelledError,
   isGoogleSignInConfigured,
   signInWithGoogleIdToken,
 } from "@/lib/googleAuth";
-import { showConfirm, useAlertStore } from "@/stores/useAlertStore";
 
 type Mode = "login" | "register";
 
@@ -413,6 +413,39 @@ export function AuthGate() {
                   {fieldErrors.password ? (
                     <Text style={styles.fieldError}>{fieldErrors.password}</Text>
                   ) : null}
+                  <Pressable
+                    onPress={() => {
+                      const target = email.trim();
+                      if (!isValidEmail(target)) {
+                        showAlert(
+                          "Enter your account email above, then tap Forgot password.",
+                          "Reset password"
+                        );
+                        return;
+                      }
+                      void (async () => {
+                        try {
+                          await requestPasswordReset(target);
+                          showAlert(
+                            "If that email is registered, you’ll get a reset link shortly. Check spam too.",
+                            "Check your email"
+                          );
+                        } catch (e) {
+                          showAlert(
+                            errorMessage(
+                              e,
+                              "Could not start a password reset. Try again or contact the restaurant."
+                            ),
+                            "Reset password"
+                          );
+                        }
+                      })();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Forgot password"
+                  >
+                    <Text style={styles.forgotText}>Forgot password?</Text>
+                  </Pressable>
                 </Animated.View>
               )}
             </View>
@@ -620,6 +653,13 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 15,
     fontWeight: "800",
+  },
+  forgotText: {
+    alignSelf: "flex-end",
+    marginTop: 4,
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#8A5A28",
   },
   footer: {
     textAlign: "center",

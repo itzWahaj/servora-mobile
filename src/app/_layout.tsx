@@ -12,11 +12,13 @@ import { FulfillmentGate } from '@/components/FulfillmentGate';
 import AppAlert from '@/components/AppAlert';
 import AppTabs from '@/components/app-tabs';
 import { StaffShell } from '@/components/StaffShell';
+import { OfflineBanner } from '@/components/OfflineBanner';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useRestaurantStore } from '@/stores/useRestaurantStore';
 import { useCartStore } from '@/stores/useCartStore';
 import { useFavoritesStore } from '@/stores/useFavoritesStore';
 import { usePrefsStore } from '@/stores/usePrefsStore';
+import { useDeepLinks } from '@/hooks/useDeepLinks';
 import { isStaffUser } from '@/lib/api';
 
 SplashScreen.preventAutoHideAsync();
@@ -36,6 +38,8 @@ export default function TabLayout() {
   const prefsHydrated = usePrefsStore((s) => s.hydrated);
   const orderType = usePrefsStore((s) => s.orderType);
   const fulfillmentSetupDone = usePrefsStore((s) => s.fulfillmentSetupDone);
+
+  useDeepLinks();
 
   useEffect(() => {
     void hydrateAuth();
@@ -83,6 +87,7 @@ export default function TabLayout() {
           ) : (
             <View style={styles.root} />
           )}
+          <OfflineBanner />
           <AnimatedSplashOverlay />
           <AppAlert />
         </View>

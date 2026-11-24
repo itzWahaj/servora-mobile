@@ -6,11 +6,12 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { useIsFocused } from "@react-navigation/native";
 import { usePathname } from "expo-router";
 
 type Props = {
   children: React.ReactNode;
+  /** Tab route this screen owns, e.g. "/" or "/menu" */
+  route: string;
 };
 
 const TAB_ORDER = ["/menu", "/cart", "/", "/orders", "/profile"] as const;
@@ -23,16 +24,23 @@ function tabIndex(path: string): number {
   return i >= 0 ? i : 2;
 }
 
+function routeMatches(pathname: string, route: string): boolean {
+  const path = pathname || "/";
+  if (route === "/" || route === "") {
+    return path === "/" || path === "";
+  }
+  return path === route || path.startsWith(`${route}/`);
+}
+
 /**
- * Enter-only tab animation. Unfocused screens stay fully opaque so the
- * navigator can swap without a blank flash (fade-out-on-blur caused the
- * sticky 1–2s empty frame while focus/route caught up).
+ * Enter-only tab animation for expo-router UI Tabs (no NavigationContainer).
+ * Focus is derived from pathname vs the screen's `route` prop.
  */
-export function ScreenTransition({ children }: Props) {
-  const focused = useIsFocused();
-  const pathname = usePathname();
+export function ScreenTransition({ children, route }: Props) {
+  const pathname = usePathname() || "/";
+  const focused = routeMatches(pathname, route);
   const wasFocused = useRef(focused);
-  const prevPath = useRef(pathname || "/");
+  const prevPath = useRef(pathname);
   const skipFirst = useRef(true);
 
   const progress = useSharedValue(1);
@@ -42,7 +50,7 @@ export function ScreenTransition({ children }: Props) {
     if (skipFirst.current) {
       skipFirst.current = false;
       wasFocused.current = focused;
-      prevPath.current = pathname || "/";
+      prevPath.current = pathname;
       return;
     }
 
@@ -54,26 +62,25 @@ export function ScreenTransition({ children }: Props) {
     const entering = !wasFocused.current;
     wasFocused.current = true;
     if (!entering) {
-      prevPath.current = pathname || "/";
+      prevPath.current = pathname;
       return;
     }
 
     const from = tabIndex(prevPath.current);
-    const to = tabIndex(pathname || "/");
+    const to = tabIndex(pathname);
     dir.value = to === from ? 0 : to > from ? 1 : -1;
     progress.value = 0;
     progress.value = withTiming(1, {
       duration: ENTER_MS,
       easing: ENTER_EASE,
     });
-    prevPath.current = pathname || "/";
+    prevPath.current = pathname;
   }, [focused, pathname, progress, dir]);
 
   const style = useAnimatedStyle(() => {
     const p = progress.value;
     return {
       flex: 1,
-      // Never fully invisible during enter — keeps perceived nav snappy
       opacity: 0.55 + p * 0.45,
       transform: [
         { translateX: (1 - p) * dir.value * 40 },

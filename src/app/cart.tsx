@@ -9,6 +9,7 @@ import {
   TextInput,
   ActivityIndicator,
   RefreshControl,
+  Linking,
 } from "react-native";
 import {
   SafeAreaView,
@@ -42,6 +43,10 @@ import { useOrderStore } from "@/stores/useOrderStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { errorMessage, showAlert } from "@/stores/useAlertStore";
 import { formatGeocodedAddress } from "@/lib/formatGeocodedAddress";
+import {
+  PaymentInitiateError,
+  validateVoucher,
+} from "@/lib/api";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
@@ -304,9 +309,47 @@ export default function CartScreen() {
       .slice(0, 6);
   }, [items, menuItems]);
 
-  const handleApplyVoucher = () => {
-    if (!voucherCode.trim()) return;
-    showAlert("No active voucher matches that code.", "Voucher");
+  const [voucherBusy, setVoucherBusy] = useState(false);
+  const [voucherDiscount, setVoucherDiscount] = useState(0);
+
+  const handleApplyVoucher = async () => {
+    if (!voucherCode.trim() || voucherBusy) return;
+    setVoucherBusy(true);
+    try {
+      const subtotal = items.reduce((s, i) => s + i.item_total, 0);
+      const result = await validateVoucher({
+        code: voucherCode.trim(),
+        subtotal,
+      });
+      if (!result || result.discount_amount <= 0) {
+        setVoucherDiscount(0);
+        showAlert(
+          result?.message ||
+            "No active voucher matches that code for this restaurant.",
+          "Voucher"
+        );
+        return;
+      }
+      setVoucherDiscount(result.discount_amount);
+      showAlert(
+        result.message ||
+          `Voucher applied — Rs. ${result.discount_amount} off.`,
+        "Voucher"
+      );
+    } catch (e) {
+      setVoucherDiscount(0);
+      const msg = errorMessage(e, "");
+      if (/not found|404|no such/i.test(msg)) {
+        showAlert(
+          "This restaurant hasn’t enabled promo codes yet.",
+          "Voucher"
+        );
+      } else {
+        showAlert(msg || "Could not validate that code.", "Voucher");
+      }
+    } finally {
+      setVoucherBusy(false);
+    }
   };
 
   const newAddressValid = () =>
@@ -473,14 +516,45 @@ export default function CartScreen() {
         orderType,
         specialInstructions: kitchenNotes.trim(),
         tipAmount: tip,
+        voucherCode:
+          voucherDiscount > 0 && voucherCode.trim()
+            ? voucherCode.trim()
+            : undefined,
         transferReference: isTransferMethod(paymentMethod)
           ? transferReference.trim()
           : undefined,
         proofImageUri: isTransferMethod(paymentMethod) ? proofImageUri : null,
       });
       clearCart();
+      const redirect = useOrderStore.getState().lastPaymentRedirectUrl;
+      if (redirect) {
+        useOrderStore.getState().clearPaymentRedirect();
+        const opened = await Linking.openURL(redirect).then(
+          () => true,
+          () => false
+        );
+        if (!opened) {
+          showAlert(
+            "Order placed. Open your JazzCash/EasyPaisa app to finish payment if prompted.",
+            "Complete payment"
+          );
+        }
+      }
       router.push("/orders");
     } catch (e) {
+      if (e instanceof PaymentInitiateError) {
+        // Kitchen has the order; don't leave items in cart or hide the failure
+        clearCart();
+        showAlert(
+          errorMessage(
+            e,
+            "Your order was created, but payment could not be started. Open Orders and contact the restaurant if needed."
+          ),
+          "Payment issue"
+        );
+        router.push("/orders");
+        return;
+      }
       showAlert(errorMessage(e, "Could not place order"), "Order failed");
     }
   };
@@ -488,7 +562,7 @@ export default function CartScreen() {
   if (items.length === 0) {
     return (
       <SafeAreaView style={styles.emptyContainer} edges={["top"]}>
-        <ScreenTransition>
+        <ScreenTransition route="/cart">
         <ScreenHeader title="Your Cart" subtitle="Add something delicious" />
         <ScrollView
           contentContainerStyle={styles.emptyScroll}
@@ -629,7 +703,7 @@ export default function CartScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenTransition>
+      <ScreenTransition route="/cart">
       <ScreenHeader
         title={
           step === "cart"

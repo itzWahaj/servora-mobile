@@ -63,6 +63,17 @@ export class GoogleSignInCancelledError extends Error {
   }
 }
 
+/** Clear the native Google session so the next login shows the account picker. */
+export async function signOutGoogle(): Promise<void> {
+  if (!isGoogleSignInConfigured()) return;
+  try {
+    ensureConfigured();
+    await GoogleSignin.signOut();
+  } catch {
+    /* already signed out / Play Services unavailable */
+  }
+}
+
 /**
  * Opens the native Google account picker and returns an ID token
  * for POST /api/auth/google/.

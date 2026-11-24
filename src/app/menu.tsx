@@ -239,7 +239,7 @@ export default function MenuScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenTransition>
+      <ScreenTransition route="/menu">
       <ScreenHeader
         title="Menu"
         subtitle="Pizza, fries, rolls & more"

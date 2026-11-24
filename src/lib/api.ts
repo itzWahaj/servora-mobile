@@ -22,6 +22,56 @@ const API_BASE = TENANT.apiBaseUrl;
 const ACCESS_KEY = "fl_access_token";
 const REFRESH_KEY = "fl_refresh_token";
 
+/** Fired when refresh fails — AuthStore clears the zombie “signed in” UI. */
+let onSessionInvalidated: (() => void) | null = null;
+
+export function setSessionInvalidatedHandler(handler: (() => void) | null) {
+  onSessionInvalidated = handler;
+}
+
+async function invalidateSession(): Promise<void> {
+  await clearTokens();
+  try {
+    onSessionInvalidated?.();
+  } catch {
+    /* store clear must not break the API caller */
+  }
+}
+
+export class PaymentInitiateError extends Error {
+  orderId: number;
+  constructor(orderId: number, cause: string) {
+    super(
+      `Order #${orderId} was created, but payment could not be started: ${cause}`
+    );
+    this.name = "PaymentInitiateError";
+    this.orderId = orderId;
+  }
+}
+
+export type CreateOrderResult = {
+  order: CustomerOrder;
+  paymentRedirectUrl: string | null;
+};
+
+function pickPaymentRedirect(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const row = data as Record<string, unknown>;
+  for (const key of [
+    "redirect_url",
+    "payment_url",
+    "checkout_url",
+    "deep_link",
+    "url",
+  ]) {
+    const v = row[key];
+    if (typeof v === "string" && /^https?:\/\//i.test(v.trim())) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
 /** Backend Address.latitude/longitude are Decimal(9, 6). */
 function roundCoord(value: number | null | undefined): number | null {
   if (value == null || !Number.isFinite(value)) return null;
@@ -167,7 +217,7 @@ async function apiFetch<T>(
         headers.Authorization = `Bearer ${next}`;
         res = await fetch(`${API_BASE}${path}`, { ...options, headers });
       } else {
-        await clearTokens();
+        await invalidateSession();
       }
     }
 
@@ -302,6 +352,9 @@ export type ApiOrder = {
   loyalty_points_awarded?: number;
   rating?: { score: number; comment?: string } | null;
   customer?: { id: number; name?: string; phone?: string; email?: string };
+  rider?: { name?: string; full_name?: string; phone?: string } | null;
+  rider_name?: string | null;
+  rider_phone?: string | null;
 };
 
 // ── Mappers ─────────────────────────────────────────────────────────
@@ -459,6 +512,24 @@ export function mapOrder(
     rating: raw.rating
       ? { score: Number(raw.rating.score), comment: raw.rating.comment }
       : null,
+    rider:
+      raw.rider && typeof raw.rider === "object"
+        ? {
+            name: String(
+              (raw.rider as { name?: string; full_name?: string }).name ||
+                (raw.rider as { full_name?: string }).full_name ||
+                ""
+            ),
+            phone: String(
+              (raw.rider as { phone?: string }).phone || ""
+            ),
+          }
+        : raw.rider_name
+          ? {
+              name: String(raw.rider_name),
+              phone: String(raw.rider_phone || ""),
+            }
+          : undefined,
   };
 }
 
@@ -664,6 +735,12 @@ export async function fetchMe(): Promise<CustomerProfile> {
 
 export async function logout(): Promise<void> {
   await clearTokens();
+  try {
+    const { signOutGoogle } = await import("./googleAuth");
+    await signOutGoogle();
+  } catch {
+    /* Google may be unconfigured */
+  }
 }
 
 // ── Addresses ───────────────────────────────────────────────────────
@@ -758,13 +835,15 @@ export async function createOrder(input: {
   orderType: "delivery" | "pickup";
   specialInstructions?: string;
   tipAmount?: number;
+  voucherCode?: string;
   items: CartItem[];
   paymentMethod: PaymentMethod;
   transferReference?: string;
   proofImageUri?: string | null;
-}): Promise<CustomerOrder> {
+}): Promise<CreateOrderResult> {
   // Omit blank optional strings — DRF CharField rejects "" unless allow_blank=True.
   const kitchenNotes = input.specialInstructions?.trim() || "";
+  const voucherCode = input.voucherCode?.trim() || "";
   const payload: Record<string, unknown> = {
     restaurant_id: TENANT.restaurantId,
     order_type: input.orderType,
@@ -788,6 +867,9 @@ export async function createOrder(input: {
   if (kitchenNotes) {
     payload.special_instructions = kitchenNotes;
   }
+  if (voucherCode) {
+    payload.voucher_code = voucherCode;
+  }
 
   const order = await apiFetch<ApiOrder>(
     "/api/orders/",
@@ -795,6 +877,7 @@ export async function createOrder(input: {
     true
   );
 
+  let paymentRedirectUrl: string | null = null;
   try {
     const isTransfer =
       input.paymentMethod === "jazzcash_transfer" ||
@@ -819,7 +902,12 @@ export async function createOrder(input: {
         name,
         type,
       } as unknown as Blob);
-      await apiFetch("/api/payments/initiate/", { method: "POST", body: form }, true);
+      const pay = await apiFetch<unknown>(
+        "/api/payments/initiate/",
+        { method: "POST", body: form },
+        true
+      );
+      paymentRedirectUrl = pickPaymentRedirect(pay);
     } else {
       const body: Record<string, unknown> = {
         order_id: order.id,
@@ -828,22 +916,30 @@ export async function createOrder(input: {
       if (isTransfer && input.transferReference?.trim()) {
         body.transfer_reference = input.transferReference.trim();
       }
-      await apiFetch(
+      const pay = await apiFetch<unknown>(
         "/api/payments/initiate/",
         { method: "POST", body: JSON.stringify(body) },
         true
       );
+      paymentRedirectUrl = pickPaymentRedirect(pay);
     }
-  } catch {
-    // Order still placed; payment can be retried / COD fallback at kitchen
+  } catch (e) {
+    const cause = e instanceof Error ? e.message : "Payment request failed";
+    throw new PaymentInitiateError(order.id, cause);
   }
 
   // Prefer full detail (includes nested items after create)
   try {
     const detail = await apiFetch<ApiOrder>(`/api/orders/${order.id}/`, {}, true);
-    return mapOrder(detail, input.paymentMethod);
+    return {
+      order: mapOrder(detail, input.paymentMethod),
+      paymentRedirectUrl,
+    };
   } catch {
-    return mapOrder(order, input.paymentMethod);
+    return {
+      order: mapOrder(order, input.paymentMethod),
+      paymentRedirectUrl,
+    };
   }
 }
 
@@ -1005,6 +1101,127 @@ export async function updateOrderStatus(
     true
   );
   return mapOrder(raw);
+}
+
+/** Djoser-style password reset request. */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await apiFetch(
+    "/api/auth/users/reset_password/",
+    {
+      method: "POST",
+      body: JSON.stringify({ email: email.trim() }),
+    },
+    false
+  );
+}
+
+/** Delete the signed-in account (Djoser: current_password required). */
+export async function deleteAccount(currentPassword: string): Promise<void> {
+  await apiFetch(
+    "/api/auth/users/me/",
+    {
+      method: "DELETE",
+      body: JSON.stringify({ current_password: currentPassword }),
+    },
+    true
+  );
+  await clearTokens();
+}
+
+export type VoucherValidation = {
+  code: string;
+  discount_amount: number;
+  discount_percent?: number | null;
+  message?: string;
+};
+
+/** Register an Expo/FCM device token for order push (best-effort paths). */
+export async function registerDevicePushToken(input: {
+  token: string;
+  platform: string;
+  provider?: string;
+}): Promise<void> {
+  const paths = [
+    "/api/accounts/devices/",
+    "/api/devices/register/",
+    "/api/notifications/register/",
+  ];
+  let lastErr: unknown = null;
+  for (const path of paths) {
+    try {
+      await apiFetch(
+        path,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            token: input.token,
+            platform: input.platform,
+            provider: input.provider || "expo",
+          }),
+        },
+        true
+      );
+      return;
+    } catch (e) {
+      lastErr = e;
+      const msg = e instanceof Error ? e.message : "";
+      if (/not found|404/i.test(msg)) continue;
+      throw e;
+    }
+  }
+  if (lastErr) throw lastErr;
+}
+
+/** Best-effort voucher validate — returns null if restaurant has no voucher API. */
+export async function validateVoucher(input: {
+  code: string;
+  subtotal: number;
+}): Promise<VoucherValidation | null> {
+  const code = input.code.trim();
+  if (!code) return null;
+  const paths = [
+    "/api/vouchers/validate/",
+    "/api/orders/validate-voucher/",
+    "/api/promotions/validate/",
+  ];
+  let lastErr: unknown = null;
+  for (const path of paths) {
+    try {
+      const data = await apiFetch<Record<string, unknown>>(
+        path,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            code,
+            subtotal: input.subtotal,
+            restaurant_id: TENANT.restaurantId,
+          }),
+        },
+        true
+      );
+      const discount = Number(
+        data.discount_amount ?? data.discount ?? data.amount ?? 0
+      );
+      return {
+        code: String(data.code || code),
+        discount_amount: Number.isFinite(discount) ? discount : 0,
+        discount_percent:
+          data.discount_percent != null
+            ? Number(data.discount_percent)
+            : null,
+        message:
+          typeof data.message === "string" ? data.message : undefined,
+      };
+    } catch (e) {
+      lastErr = e;
+      const msg = e instanceof Error ? e.message : "";
+      // Try next path on 404-ish responses
+      if (/not found|404|no such/i.test(msg)) continue;
+      throw e;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return null;
 }
 
 export { API_BASE };

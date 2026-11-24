@@ -13,6 +13,7 @@ import {
   fetchOrderDetail,
   fetchOrders,
   getAccessToken,
+  PaymentInitiateError,
   rateOrder as apiRateOrder,
 } from "@/lib/api";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
@@ -28,7 +29,10 @@ const ACTIVE: OrderStatus[] = [
 ];
 
 interface OrderState {
+  /** Primary (most recent) active order — kept for live sync helpers. */
   activeOrder: CustomerOrder | null;
+  /** All in-kitchen / in-transit orders. */
+  activeOrders: CustomerOrder[];
   pastOrders: CustomerOrder[];
   isLoading: boolean;
   isPlacing: boolean;
@@ -37,6 +41,8 @@ interface OrderState {
   /** WebSocket / polling feed status for the Orders UI. */
   liveStatus: "offline" | "connecting" | "live" | "polling";
   lastStatusChangeAt: number | null;
+  /** Wallet redirect from last successful initiate, if any. */
+  lastPaymentRedirectUrl: string | null;
 
   placeOrder: (input: {
     items: CartItem[];
@@ -45,6 +51,7 @@ interface OrderState {
     orderType: OrderType;
     specialInstructions?: string;
     tipAmount?: number;
+    voucherCode?: string;
     transferReference?: string;
     proofImageUri?: string | null;
   }) => Promise<CustomerOrder>;
@@ -53,6 +60,7 @@ interface OrderState {
   /** Merge a live order payload (WebSocket or poll). Returns true if status changed. */
   applyOrderUpdate: (order: CustomerOrder) => boolean;
   setLiveStatus: (status: OrderState["liveStatus"]) => void;
+  clearPaymentRedirect: () => void;
   reorderToCart: (order: CustomerOrder) => number;
   rateOrder: (
     orderId: number,
@@ -62,15 +70,31 @@ interface OrderState {
 }
 
 function splitOrders(orders: CustomerOrder[]) {
-  const active = orders.find((o) => ACTIVE.includes(o.status)) || null;
+  const activeOrders = orders.filter((o) => ACTIVE.includes(o.status));
   const past = orders.filter(
     (o) => o.status === "delivered" || o.status === "cancelled"
   );
-  return { activeOrder: active, pastOrders: past };
+  return {
+    activeOrders,
+    activeOrder: activeOrders[0] || null,
+    pastOrders: past,
+  };
+}
+
+function upsertActive(
+  list: CustomerOrder[],
+  order: CustomerOrder
+): CustomerOrder[] {
+  const next = [order, ...list.filter((o) => o.id !== order.id)];
+  return next.sort(
+    (a, b) =>
+      new Date(b.placed_at).getTime() - new Date(a.placed_at).getTime()
+  );
 }
 
 export const useOrderStore = create<OrderState>((set, get) => ({
   activeOrder: null,
+  activeOrders: [],
   pastOrders: [],
   isLoading: false,
   isPlacing: false,
@@ -78,14 +102,17 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   lastFetchedAt: null,
   liveStatus: "offline",
   lastStatusChangeAt: null,
+  lastPaymentRedirectUrl: null,
 
   setLiveStatus: (liveStatus) => set({ liveStatus }),
+  clearPaymentRedirect: () => set({ lastPaymentRedirectUrl: null }),
 
   applyOrderUpdate: (order) => {
     const prev =
-      get().activeOrder?.id === order.id
-        ? get().activeOrder
-        : get().pastOrders.find((o) => o.id === order.id) || null;
+      get().activeOrders.find((o) => o.id === order.id) ||
+      (get().activeOrder?.id === order.id ? get().activeOrder : null) ||
+      get().pastOrders.find((o) => o.id === order.id) ||
+      null;
     // WS payloads are sometimes slim — keep prior line items / totals when missing
     const merged: CustomerOrder = {
       ...(prev || order),
@@ -102,43 +129,52 @@ export const useOrderStore = create<OrderState>((set, get) => ({
         prev?.restaurant_name ||
         useRestaurantStore.getState().restaurant?.name ||
         "Restaurant",
+      payment_method: order.payment_method || prev?.payment_method || "cod",
+      payment_status:
+        order.payment_status !== undefined
+          ? order.payment_status
+          : prev?.payment_status ?? null,
     };
-    const wasActive = get().activeOrder?.id === merged.id ? get().activeOrder : null;
-    const statusChanged = Boolean(
-      prev && prev.status !== merged.status
-    );
+    const wasInActive = get().activeOrders.some((o) => o.id === merged.id);
+    const statusChanged = Boolean(prev && prev.status !== merged.status);
     const closed =
       merged.status === "delivered" || merged.status === "cancelled";
 
     if (closed) {
-      set((state) => ({
-        activeOrder:
-          state.activeOrder?.id === merged.id ? null : state.activeOrder,
-        pastOrders: [
-          merged,
-          ...state.pastOrders.filter((o) => o.id !== merged.id),
-        ],
-        lastFetchedAt: Date.now(),
-        lastStatusChangeAt: statusChanged
-          ? Date.now()
-          : state.lastStatusChangeAt,
-      }));
-      return statusChanged || Boolean(wasActive);
+      set((state) => {
+        const activeOrders = state.activeOrders.filter(
+          (o) => o.id !== merged.id
+        );
+        return {
+          activeOrders,
+          activeOrder: activeOrders[0] || null,
+          pastOrders: [
+            merged,
+            ...state.pastOrders.filter((o) => o.id !== merged.id),
+          ],
+          lastFetchedAt: Date.now(),
+          lastStatusChangeAt: statusChanged
+            ? Date.now()
+            : state.lastStatusChangeAt,
+        };
+      });
+      return statusChanged || wasInActive;
     }
 
     if (ACTIVE.includes(merged.status)) {
-      set((state) => ({
-        activeOrder:
-          !state.activeOrder || state.activeOrder.id === merged.id
-            ? merged
-            : state.activeOrder,
-        pastOrders: state.pastOrders.filter((o) => o.id !== merged.id),
-        lastFetchedAt: Date.now(),
-        lastStatusChangeAt: statusChanged
-          ? Date.now()
-          : state.lastStatusChangeAt,
-      }));
-      return statusChanged || !wasActive;
+      set((state) => {
+        const activeOrders = upsertActive(state.activeOrders, merged);
+        return {
+          activeOrders,
+          activeOrder: activeOrders[0] || null,
+          pastOrders: state.pastOrders.filter((o) => o.id !== merged.id),
+          lastFetchedAt: Date.now(),
+          lastStatusChangeAt: statusChanged
+            ? Date.now()
+            : state.lastStatusChangeAt,
+        };
+      });
+      return statusChanged || !wasInActive;
     }
 
     return false;
@@ -151,6 +187,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     orderType,
     specialInstructions,
     tipAmount,
+    voucherCode,
     transferReference,
     proofImageUri,
   }) => {
@@ -170,24 +207,49 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
     set({ isPlacing: true, error: null });
     try {
-      const order = await createOrder({
+      const { order, paymentRedirectUrl } = await createOrder({
         restaurantId: restaurant.id, // createOrder uses baked TENANT id
         deliveryAddressId: orderType === "delivery" ? address!.id : null,
         orderType,
         specialInstructions,
         tipAmount: tipAmount || 0,
+        voucherCode,
         items,
         paymentMethod,
         transferReference,
         proofImageUri,
       });
-      set({
-        activeOrder: order,
-        isPlacing: false,
-        lastFetchedAt: Date.now(),
+      set((state) => {
+        const activeOrders = upsertActive(state.activeOrders, order);
+        return {
+          activeOrders,
+          activeOrder: activeOrders[0] || null,
+          isPlacing: false,
+          lastFetchedAt: Date.now(),
+          lastPaymentRedirectUrl: paymentRedirectUrl,
+        };
       });
       return order;
     } catch (e) {
+      // Order exists on the server — surface it even when payment initiate failed
+      if (e instanceof PaymentInitiateError) {
+        try {
+          const order = await fetchOrderDetail(e.orderId);
+          set((state) => {
+            const activeOrders = upsertActive(state.activeOrders, order);
+            return {
+              activeOrders,
+              activeOrder: activeOrders[0] || null,
+              isPlacing: false,
+              lastFetchedAt: Date.now(),
+              error: e.message,
+            };
+          });
+        } catch {
+          set({ isPlacing: false, error: e.message });
+        }
+        throw e;
+      }
       const message = e instanceof Error ? e.message : "Could not place order";
       set({ isPlacing: false, error: message });
       throw e;
@@ -196,7 +258,12 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
   fetchMyOrders: async (opts) => {
     if (!(await getAccessToken())) {
-      set({ activeOrder: null, pastOrders: [], lastFetchedAt: Date.now() });
+      set({
+        activeOrder: null,
+        activeOrders: [],
+        pastOrders: [],
+        lastFetchedAt: Date.now(),
+      });
       return;
     }
     const { lastFetchedAt, isLoading } = get();
@@ -212,18 +279,21 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const orders = await fetchOrders();
-      const { activeOrder, pastOrders } = splitOrders(orders);
-      let active = activeOrder;
-      if (active && (!active.items || active.items.length === 0)) {
-        try {
-          active = await fetchOrderDetail(active.id);
-        } catch {
-          /* keep slim */
-        }
-      }
+      const split = splitOrders(orders);
+      const hydrated = await Promise.all(
+        split.activeOrders.map(async (o) => {
+          if (o.items && o.items.length > 0) return o;
+          try {
+            return await fetchOrderDetail(o.id);
+          } catch {
+            return o;
+          }
+        })
+      );
       set({
-        activeOrder: active,
-        pastOrders,
+        activeOrders: hydrated,
+        activeOrder: hydrated[0] || null,
+        pastOrders: split.pastOrders,
         isLoading: false,
         lastFetchedAt: Date.now(),
       });
@@ -231,6 +301,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       try {
         const activeList = await fetchActiveOrders();
         set({
+          activeOrders: activeList,
           activeOrder: activeList[0] || null,
           isLoading: false,
           lastFetchedAt: Date.now(),
@@ -246,15 +317,20 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   },
 
   pollActiveOrder: async () => {
-    const current = get().activeOrder;
-    if (!current || !ACTIVE.includes(current.status)) return false;
+    const list = get().activeOrders;
+    if (!list.length) return false;
     if (!(await getAccessToken())) return false;
-    try {
-      const detail = await fetchOrderDetail(current.id);
-      return get().applyOrderUpdate(detail);
-    } catch {
-      return false;
+    let changed = false;
+    for (const current of list) {
+      if (!ACTIVE.includes(current.status)) continue;
+      try {
+        const detail = await fetchOrderDetail(current.id);
+        if (get().applyOrderUpdate(detail)) changed = true;
+      } catch {
+        /* keep going */
+      }
     }
+    return changed;
   },
 
   /** Re-add past order lines into cart by menu_item_id or name match. */

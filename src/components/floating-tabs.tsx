@@ -45,15 +45,22 @@ const TAB_COUNT = TAB_HREFS.length;
 const HOME_INDEX = 2;
 
 /** Omnitrix dial — full covered face; tabs only on the upper arc */
-const WATCH_SIZE = 56;
-const DIAL_SIZE = 228;
+const WATCH_SIZE = 60;
+const DIAL_SIZE = 292;
 const DIAL_R = DIAL_SIZE / 2;
-const POD_SIZE = 40;
-const HOME_POD_SIZE = 56;
-const POD_GAP = 12;
-const ORBIT_R = DIAL_R - HOME_POD_SIZE / 2 - 10;
-const ARC_STEP = 2 * Math.asin((POD_SIZE + POD_GAP) / (2 * ORBIT_R));
-const ARC_SPAN = ARC_STEP * (TAB_COUNT - 1);
+const POD_SIZE = 46;
+const HOME_POD_SIZE = 58;
+const LABEL_CLEARANCE = 48;
+const LABEL_PILL_WIDTH = 100;
+const LABEL_PILL_HEIGHT = 32;
+/** Gap from pod edge to pill center, along the outward radial. */
+const LABEL_RADIAL_GAP = 30;
+const ANCHOR_PAD_X = LABEL_PILL_WIDTH / 2 + 20;
+const ANCHOR_WIDTH = DIAL_SIZE + ANCHOR_PAD_X * 2;
+/** Equal angular spacing — same center-to-center distance on the orbit. */
+const ORBIT_R = DIAL_R - HOME_POD_SIZE / 2 - 20;
+const ARC_SPAN = (Math.PI * 170) / 180;
+const ARC_STEP = ARC_SPAN / (TAB_COUNT - 1);
 const ARC_START = -Math.PI / 2 - ARC_SPAN / 2;
 const ARC_END = ARC_START + ARC_SPAN;
 
@@ -132,6 +139,7 @@ function clampAngleToArc(angle: number): number {
 }
 
 export default function FloatingTabs() {
+  const [dialActive, setDialActive] = useState(false);
   const itemCount = useCartStore((s) =>
     s.items.reduce((sum, item) => sum + item.quantity, 0)
   );
@@ -142,7 +150,7 @@ export default function FloatingTabs() {
       <TabSlot style={styles.slot} detachInactiveScreens={false} />
 
       <TabList asChild>
-        <OmnitrixDial>
+        <OmnitrixDial onActiveChange={setDialActive}>
           {TABS.map((tab, index) => (
             <TabTrigger key={tab.name} name={tab.name} href={tab.href} asChild>
               <DialPod
@@ -159,7 +167,7 @@ export default function FloatingTabs() {
         </OmnitrixDial>
       </TabList>
 
-      <QuickCallFab />
+      <QuickCallFab blocked={dialActive} />
     </Tabs>
   );
 }
@@ -200,8 +208,8 @@ const DialPod = React.forwardRef(function DialPod(
     const y = Math.sin(angle) * ORBIT_R * t;
     const appear = interpolate(t, [0, 0.55, 1], [0.2, 0.95, 1], Extrapolation.CLAMP);
     const opacity = interpolate(t, [0, 0.2, 1], [0, 0, 1], Extrapolation.CLAMP);
-    const homeBoost = isHome ? 1.08 : 1;
-    const scrubBoost = 1 + prox * (isHome ? 0.2 : 0.12);
+    const homeBoost = isHome ? 1.06 : 1;
+    const scrubBoost = 1 + prox * (isHome ? 0.16 : 0.12);
 
     return {
       opacity,
@@ -223,29 +231,58 @@ const DialPod = React.forwardRef(function DialPod(
     return {
       backgroundColor: interpolateColor(
         glow,
-        [0, 0.55, 1],
-        ['#3A2018', '#8A6A28', '#D9A51C']
+        [0, 0.5, 1],
+        [isHome ? '#4A2A1C' : '#2E1A14', '#7A5520', '#E0B03A']
       ),
       borderColor: interpolateColor(
         glow,
         [0, 1],
-        ['rgba(217, 165, 28, 0.4)', 'rgba(255, 248, 236, 0.9)']
+        [
+          isHome ? 'rgba(232, 196, 96, 0.7)' : 'rgba(217, 165, 28, 0.35)',
+          'rgba(255, 248, 236, 0.95)',
+        ]
       ),
-      transform: [{ scale: 1 + glow * (isHome ? 0.08 : 0.05) }],
+      shadowOpacity: 0.25 + glow * 0.45,
+      transform: [{ scale: 1 + glow * (isHome ? 0.07 : 0.05) }],
     };
   });
 
-  // Tab name while holding + wiping — fades in on the nearest pod
+  const haloStyle = useAnimatedStyle(() => {
+    const scrub = ctx?.scrubbing.value ?? 0;
+    const scrubAng = ctx?.scrubAngle.value ?? -Math.PI / 2;
+    const prox = podProximity(index, scrubAng, scrub);
+    const idleActive = scrub < 0.5 && !!isFocused ? 1 : 0;
+    const glow = Math.max(prox, idleActive);
+    return {
+      opacity: 0.15 + glow * 0.75,
+      transform: [{ scale: 0.92 + glow * 0.18 }],
+    };
+  });
+
+  // Pill sits radially outward from this pod’s center (by its arc angle)
+  const labelOutX =
+    size / 2 + Math.cos(angle) * (size / 2 + LABEL_RADIAL_GAP);
+  const labelOutY =
+    size / 2 + Math.sin(angle) * (size / 2 + LABEL_RADIAL_GAP);
+
   const labelStyle = useAnimatedStyle(() => {
     const scrub = ctx?.scrubbing.value ?? 0;
     const scrubAng = ctx?.scrubAngle.value ?? -Math.PI / 2;
     const prox = podProximity(index, scrubAng, scrub);
-    const show = scrub * prox;
+    // Only the nearest tab shows its name — avoids pile-ups
+    const show = scrub > 0.5 && prox > 0.55 ? prox : 0;
+    const pop = interpolate(show, [0, 1], [0.85, 1], Extrapolation.CLAMP);
     return {
       opacity: show,
       transform: [
-        { translateY: interpolate(show, [0, 1], [-6, 0], Extrapolation.CLAMP) },
-        { scale: 0.92 + show * 0.08 },
+        { translateX: labelOutX - LABEL_PILL_WIDTH / 2 },
+        {
+          translateY:
+            labelOutY -
+            LABEL_PILL_HEIGHT / 2 +
+            interpolate(show, [0, 1], [6, 0], Extrapolation.CLAMP),
+        },
+        { scale: pop },
       ],
     };
   });
@@ -266,7 +303,10 @@ const DialPod = React.forwardRef(function DialPod(
       ]}
     >
       <Animated.View pointerEvents="none" style={[styles.podLabelWrap, labelStyle]}>
-        <Text style={[styles.podLabelText, isHome && styles.podLabelTextHome]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.podLabelText, isHome && styles.podLabelTextHome]}
+        >
           {label}
         </Text>
       </Animated.View>
@@ -280,24 +320,48 @@ const DialPod = React.forwardRef(function DialPod(
         accessibilityRole="tab"
         accessibilityLabel={label}
         accessibilityState={{ selected: !!isFocused }}
-        style={{ width: size, height: size }}
+        style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}
       >
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.podHalo,
+            {
+              width: size + 14,
+              height: size + 14,
+              borderRadius: (size + 14) / 2,
+            },
+            haloStyle,
+          ]}
+        />
         <Animated.View
           style={[
             styles.pod,
+            isHome && styles.podHome,
             {
               width: size,
               height: size,
               borderRadius: size / 2,
-              borderWidth: isHome ? 2.5 : 1.5,
+              borderWidth: isHome ? 2.5 : 1.75,
             },
             faceStyle,
           ]}
         >
+          <View
+            pointerEvents="none"
+            style={[
+              styles.podInset,
+              {
+                width: size - (isHome ? 10 : 8),
+                height: size - (isHome ? 10 : 8),
+                borderRadius: (size - (isHome ? 10 : 8)) / 2,
+              },
+            ]}
+          />
           <Icon
-            size={isHome ? 24 : 17}
-            color="#F8F0E4"
-            strokeWidth={isHome ? 2.4 : 2.1}
+            size={isHome ? 24 : 18}
+            color="#FFF8EC"
+            strokeWidth={isHome ? 2.5 : 2.2}
           />
           {badge !== undefined && (
             <View style={styles.badge}>
@@ -313,13 +377,22 @@ const DialPod = React.forwardRef(function DialPod(
   );
 });
 
-function OmnitrixDial({ children, ...rest }: TabListProps) {
+function OmnitrixDial({
+  children,
+  onActiveChange,
+  ...rest
+}: TabListProps & { onActiveChange?: (active: boolean) => void }) {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
   const router = useRouter();
   const anchorRef = useRef<View>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const dialActive = isOpen || isScrubbing;
+
+  React.useEffect(() => {
+    onActiveChange?.(dialActive);
+  }, [dialActive, onActiveChange]);
   const open = useSharedValue(0);
   const spin = useSharedValue(0);
   const scrubbing = useSharedValue(0);
@@ -516,16 +589,34 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
   const coreStyle = useAnimatedStyle(() => {
     const t = open.value;
     const scrub = scrubbing.value;
+    const lit = t > 0.45 || scrub > 0.5 ? 1 : 0;
     return {
       transform: [
-        { scale: interpolate(t, [0, 1], [1, scrub > 0.5 ? 1.04 : 0.94]) },
+        { scale: interpolate(t, [0, 1], [1, scrub > 0.5 ? 1.06 : 0.92]) },
         { rotate: `${interpolate(spin.value, [0, 1], [0, 70])}deg` },
       ],
-      backgroundColor: t > 0.5 || scrub > 0.5 ? '#D9A51C' : '#2B1A15',
-      borderColor:
-        t > 0.4 || scrub > 0.5
-          ? 'rgba(255, 248, 236, 0.88)'
-          : 'rgba(217, 165, 28, 0.4)',
+      backgroundColor: interpolateColor(
+        lit,
+        [0, 1],
+        ['#2B1A15', '#E8C45A']
+      ),
+      borderColor: interpolateColor(
+        lit,
+        [0, 1],
+        ['rgba(217, 165, 28, 0.45)', 'rgba(255, 248, 236, 0.95)']
+      ),
+      shadowOpacity: 0.35 + lit * 0.25,
+    };
+  });
+
+  const coreHaloStyle = useAnimatedStyle(() => {
+    const t = open.value;
+    const scrub = scrubbing.value;
+    return {
+      opacity: interpolate(t, [0, 1], [0.2, scrub > 0.5 ? 0.9 : 0.55]),
+      transform: [
+        { scale: interpolate(t, [0, 1], [0.92, scrub > 0.5 ? 1.18 : 1.08]) },
+      ],
     };
   });
 
@@ -554,11 +645,17 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
   return (
     <WatchContext.Provider value={ctx}>
       <View {...rest} pointerEvents="box-none" style={styles.host}>
+        {/* Full-screen shield — blocks page scroll/taps while dial is up */}
         <Animated.View
-          pointerEvents={isOpen && !isScrubbing ? 'auto' : 'none'}
+          pointerEvents={dialActive ? 'auto' : 'none'}
           style={[styles.backdrop, backdropStyle]}
         >
-          <Pressable style={StyleSheet.absoluteFill} onPress={closeDial} />
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={isScrubbing ? undefined : closeDial}
+            disabled={isScrubbing}
+            accessibilityLabel="Dismiss tab dial"
+          />
         </Animated.View>
 
         <View
@@ -578,23 +675,30 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
               pointerEvents="none"
               style={[styles.dialFace, dialRingStyle]}
             >
+              <View style={styles.dialBezelOuter} />
+              <View style={styles.dialBezelMid} />
               <View style={styles.dialFaceInner} />
-              {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => (
-                <View
-                  key={deg}
-                  style={[
-                    styles.tick,
-                    {
-                      left: DIAL_R - 1,
-                      top: DIAL_R - 4,
-                      transform: [
-                        { rotate: `${deg}deg` },
-                        { translateY: -(DIAL_R - 14) },
-                      ],
-                    },
-                  ]}
-                />
-              ))}
+              <View style={styles.orbitTrack} />
+              {TABS.map((_, i) => {
+                const deg = (podAngle(i) * 180) / Math.PI + 90;
+                return (
+                  <View
+                    key={`tick-${i}`}
+                    style={[
+                      styles.tick,
+                      {
+                        left: DIAL_R - 1.5,
+                        top: DIAL_R - 5,
+                        transform: [
+                          { rotate: `${deg}deg` },
+                          { translateY: -(ORBIT_R + 6) },
+                        ],
+                      },
+                    ]}
+                  />
+                );
+              })}
+              <View style={styles.dialCoreWell} />
             </Animated.View>
 
             <View pointerEvents="box-none" style={styles.orbitLayer}>
@@ -611,6 +715,10 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
 
             <GestureDetector gesture={composedGesture}>
               <Animated.View style={[styles.core, coreStyle]}>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[styles.coreHalo, coreHaloStyle]}
+                />
                 <View
                   style={styles.coreHit}
                   accessibilityRole="button"
@@ -620,9 +728,9 @@ function OmnitrixDial({ children, ...rest }: TabListProps) {
                 >
                   <Animated.View style={coreIconStyle}>
                     <ActiveIcon
-                      size={22}
+                      size={24}
                       color={isOpen ? '#2B1A15' : '#FFF8EC'}
-                      strokeWidth={2.5}
+                      strokeWidth={2.6}
                     />
                   </Animated.View>
                   {TABS[activeIndex]?.name === 'cart' &&
@@ -663,7 +771,8 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(18, 8, 4, 0.45)',
+    backgroundColor: 'rgba(12, 6, 4, 0.58)',
+    zIndex: 1,
   },
   watchDock: {
     position: 'absolute',
@@ -672,66 +781,111 @@ const styles = StyleSheet.create({
     bottom: 0,
     alignItems: 'center',
     justifyContent: 'flex-end',
+    zIndex: 2,
   },
   watchAnchor: {
-    width: DIAL_SIZE,
-    height: DIAL_R + WATCH_SIZE / 2,
+    width: ANCHOR_WIDTH,
+    // Room for radially outward pills (top + sides)
+    height: DIAL_R + WATCH_SIZE / 2 + LABEL_CLEARANCE + LABEL_PILL_HEIGHT,
     alignItems: 'center',
     justifyContent: 'flex-end',
   },
   dialFace: {
     position: 'absolute',
+    left: ANCHOR_PAD_X,
     bottom: WATCH_SIZE / 2 - DIAL_R,
     width: DIAL_SIZE,
     height: DIAL_SIZE,
     borderRadius: DIAL_R,
-    borderWidth: 3,
-    borderColor: 'rgba(217, 165, 28, 0.7)',
-    backgroundColor: 'rgba(43, 26, 21, 0.94)',
+    borderWidth: 0,
+    backgroundColor: 'rgba(28, 16, 12, 0.96)',
     overflow: 'hidden',
     shadowColor: '#D9A51C',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.28,
-    shadowRadius: 14,
-    elevation: 12,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.35,
+    shadowRadius: 18,
+    elevation: 16,
+  },
+  dialBezelOuter: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: DIAL_R,
+    borderWidth: 4,
+    borderColor: 'rgba(232, 196, 96, 0.85)',
+  },
+  dialBezelMid: {
+    position: 'absolute',
+    top: 7,
+    left: 7,
+    right: 7,
+    bottom: 7,
+    borderRadius: (DIAL_SIZE - 14) / 2,
+    borderWidth: 1.5,
+    borderColor: 'rgba(120, 72, 36, 0.9)',
+    backgroundColor: 'rgba(48, 28, 20, 0.55)',
   },
   dialFaceInner: {
     position: 'absolute',
-    top: 14,
-    left: 14,
-    right: 14,
-    bottom: 14,
-    borderRadius: (DIAL_SIZE - 28) / 2,
+    top: 18,
+    left: 18,
+    right: 18,
+    bottom: 18,
+    borderRadius: (DIAL_SIZE - 36) / 2,
     borderWidth: 1,
+    borderColor: 'rgba(217, 165, 28, 0.18)',
+    backgroundColor: 'rgba(18, 10, 8, 0.55)',
+  },
+  orbitTrack: {
+    position: 'absolute',
+    left: DIAL_R - ORBIT_R,
+    top: DIAL_R - ORBIT_R,
+    width: ORBIT_R * 2,
+    height: ORBIT_R * 2,
+    borderRadius: ORBIT_R,
+    borderWidth: 1.5,
     borderColor: 'rgba(217, 165, 28, 0.22)',
+    borderStyle: 'dashed',
+  },
+  dialCoreWell: {
+    position: 'absolute',
+    left: DIAL_R - WATCH_SIZE * 0.72,
+    top: DIAL_R - WATCH_SIZE * 0.72,
+    width: WATCH_SIZE * 1.44,
+    height: WATCH_SIZE * 1.44,
+    borderRadius: WATCH_SIZE * 0.72,
+    borderWidth: 1,
+    borderColor: 'rgba(217, 165, 28, 0.2)',
+    backgroundColor: 'rgba(10, 6, 4, 0.35)',
   },
   tick: {
     position: 'absolute',
-    width: 2,
-    height: 7,
-    borderRadius: 1,
-    backgroundColor: 'rgba(217, 165, 28, 0.45)',
+    width: 3,
+    height: 10,
+    borderRadius: 2,
+    backgroundColor: 'rgba(232, 196, 96, 0.55)',
   },
   orbitLayer: {
     position: 'absolute',
+    left: ANCHOR_PAD_X,
     bottom: WATCH_SIZE / 2 - DIAL_R,
     width: DIAL_SIZE,
     height: DIAL_SIZE,
     zIndex: 3,
-  },
-  podSlot: {
-    ...StyleSheet.absoluteFillObject,
+    overflow: 'visible',
   },
   scrubCursor: {
     position: 'absolute',
-    left: DIAL_R - 9,
-    top: DIAL_R - 9,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: 'rgba(217, 165, 28, 0.35)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 248, 236, 0.7)',
+    left: DIAL_R - 11,
+    top: DIAL_R - 11,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(232, 196, 96, 0.45)',
+    borderWidth: 2,
+    borderColor: 'rgba(255, 248, 236, 0.9)',
+    shadowColor: '#E8C45A',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.8,
+    shadowRadius: 8,
     zIndex: 5,
   },
   podWrap: {
@@ -743,60 +897,102 @@ const styles = StyleSheet.create({
     zIndex: 4,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
   },
   podWrapHome: {
     zIndex: 6,
   },
+  podSlot: {
+    ...StyleSheet.absoluteFillObject,
+    overflow: 'visible',
+  },
+  podHalo: {
+    position: 'absolute',
+    backgroundColor: 'rgba(232, 196, 96, 0.28)',
+  },
   podLabelWrap: {
     position: 'absolute',
-    // Sit toward dial center so top-arc labels stay on-face
-    top: '100%',
-    marginTop: 4,
+    // Anchored at pod center; animated transform fans each pill outward
+    left: 0,
+    top: 0,
+    width: LABEL_PILL_WIDTH,
+    height: LABEL_PILL_HEIGHT,
     paddingHorizontal: 10,
-    paddingVertical: 4,
     borderRadius: 999,
-    backgroundColor: 'rgba(43, 26, 21, 0.95)',
-    borderWidth: 1,
-    borderColor: 'rgba(217, 165, 28, 0.55)',
-    minWidth: 52,
+    backgroundColor: 'rgba(22, 12, 8, 0.94)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(232, 196, 96, 0.75)',
     alignItems: 'center',
-    zIndex: 8,
+    justifyContent: 'center',
+    zIndex: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.4,
+    shadowRadius: 6,
+    elevation: 12,
   },
   podLabelText: {
     color: '#FFF8EC',
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: '800',
-    letterSpacing: 0.3,
+    letterSpacing: 0.4,
+    textAlign: 'center',
+    textTransform: 'uppercase',
   },
   podLabelTextHome: {
-    fontSize: 12,
-    letterSpacing: 0.4,
+    fontSize: 14,
+    letterSpacing: 0.5,
   },
   pod: {
     width: POD_SIZE,
     height: POD_SIZE,
     borderRadius: POD_SIZE / 2,
-    backgroundColor: '#3A2018',
-    borderWidth: 1.5,
+    backgroundColor: '#2E1A14',
+    borderWidth: 1.75,
     borderColor: 'rgba(217, 165, 28, 0.4)',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+    shadowColor: '#E8C45A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+  podHome: {
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    elevation: 10,
+  },
+  podInset: {
+    position: 'absolute',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 248, 236, 0.08)',
   },
   core: {
     width: WATCH_SIZE,
     height: WATCH_SIZE,
     borderRadius: WATCH_SIZE / 2,
     backgroundColor: '#2B1A15',
-    borderWidth: 2.5,
-    borderColor: 'rgba(217, 165, 28, 0.4)',
+    borderWidth: 3,
+    borderColor: 'rgba(217, 165, 28, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 6,
-    shadowColor: '#1A0E0A',
+    shadowColor: '#E8C45A',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.4,
-    shadowRadius: 10,
-    elevation: 14,
+    shadowRadius: 14,
+    elevation: 16,
+  },
+  coreHalo: {
+    position: 'absolute',
+    width: WATCH_SIZE + 18,
+    height: WATCH_SIZE + 18,
+    borderRadius: (WATCH_SIZE + 18) / 2,
+    borderWidth: 2,
+    borderColor: 'rgba(232, 196, 96, 0.55)',
+    backgroundColor: 'rgba(232, 196, 96, 0.12)',
   },
   coreHit: {
     width: '100%',

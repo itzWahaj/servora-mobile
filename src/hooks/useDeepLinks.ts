@@ -22,6 +22,7 @@ function routeFromUrl(url: string): string | null {
     if (raw === "menu" || raw.startsWith("menu/")) return "/menu";
     if (raw === "cart") return "/cart";
     if (raw === "profile") return "/profile";
+    if (raw === "rewards" || raw.startsWith("rewards/")) return "/rewards";
     if (raw === "home" || raw === "index") return "/";
     return null;
   } catch {

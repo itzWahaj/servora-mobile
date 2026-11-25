@@ -36,6 +36,7 @@ import { usePrefsStore, type MenuFilter } from "@/stores/usePrefsStore";
 import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
+import { FulfillmentBar } from "@/components/FulfillmentBar";
 import { MenuSkeletonList } from "@/components/Skeleton";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { ScreenTransition } from "@/components/ScreenTransition";
@@ -259,6 +260,10 @@ export default function MenuScreen() {
           </View>
         }
       />
+
+      <View style={styles.fulfillmentPad}>
+        <FulfillmentBar compact />
+      </View>
 
       <StoreStatusBanner compact />
 
@@ -660,6 +665,10 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: "#FFFCF7",
+  },
+  fulfillmentPad: {
+    paddingHorizontal: 16,
+    paddingBottom: 8,
   },
   cartBtn: {
     width: 38,

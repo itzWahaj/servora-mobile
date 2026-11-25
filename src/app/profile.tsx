@@ -21,7 +21,10 @@ import {
   ShieldCheck,
   Globe,
   X,
+  Navigation,
+  Gift,
 } from "lucide-react-native";
+import { useRouter } from "expo-router";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
@@ -32,6 +35,7 @@ import { ScreenTransition } from "@/components/ScreenTransition";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { useCallRestaurant } from "@/components/CallRestaurantModal";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
+import { readDeviceLocation } from "@/lib/deviceLocation";
 import {
   cityFromAddress,
   formatOperatingHours,
@@ -39,6 +43,7 @@ import {
 import type { Address, LoyaltySummary } from "@/types";
 
 export default function ProfileScreen() {
+  const router = useRouter();
   const customer = useAuthStore((s) => s.customer);
   const addresses = useAuthStore((s) => s.addresses);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
@@ -101,6 +106,10 @@ export default function ProfileScreen() {
   const [addrLabel, setAddrLabel] = useState<Address["label"]>("Home");
   const [addrLine, setAddrLine] = useState("");
   const [addrCity, setAddrCity] = useState("");
+  const [addrLat, setAddrLat] = useState<number | null>(null);
+  const [addrLng, setAddrLng] = useState<number | null>(null);
+  const [addrApproximate, setAddrApproximate] = useState(false);
+  const [addrLocating, setAddrLocating] = useState(false);
   const [addrSaving, setAddrSaving] = useState(false);
   const [deleteModal, setDeleteModal] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
@@ -123,6 +132,37 @@ export default function ProfileScreen() {
     restaurant?.name || TENANT.displayName
   );
 
+  const resetAddressForm = () => {
+    setAddrLine("");
+    setAddrLat(null);
+    setAddrLng(null);
+    setAddrApproximate(false);
+    setAddrLabel("Home");
+    if (restaurantCity) setAddrCity(restaurantCity);
+  };
+
+  const handleUseCurrentLocation = async () => {
+    setAddrLocating(true);
+    try {
+      const loc = await readDeviceLocation(addrCity || restaurantCity || "");
+      setAddrLine(loc.street);
+      setAddrCity(loc.city || addrCity || restaurantCity || "");
+      setAddrLat(loc.latitude);
+      setAddrLng(loc.longitude);
+      setAddrApproximate(loc.approximate);
+    } catch (e) {
+      showAlert(
+        errorMessage(
+          e,
+          "Could not read your location. Enter the address manually."
+        ),
+        "Location"
+      );
+    } finally {
+      setAddrLocating(false);
+    }
+  };
+
   const handleAddAddress = async () => {
     if (!addrLine.trim()) {
       showAlert("Enter a street address", "Address");
@@ -134,9 +174,11 @@ export default function ProfileScreen() {
         label: addrLabel,
         address_line_1: addrLine,
         city: addrCity || restaurantCity || "City",
+        latitude: addrLat,
+        longitude: addrLng,
       });
       setAddressModal(false);
-      setAddrLine("");
+      resetAddressForm();
     } catch (e) {
       showAlert(errorMessage(e, "Could not save address"), "Address");
     } finally {
@@ -178,7 +220,12 @@ export default function ProfileScreen() {
         </View>
 
         {customer ? (
-          <View style={styles.loyaltyCard}>
+          <Pressable
+            style={styles.loyaltyCard}
+            onPress={() => router.push("/rewards")}
+            accessibilityRole="button"
+            accessibilityLabel="Open rewards"
+          >
             <View style={styles.loyaltyTop}>
               <Text style={styles.loyaltyTier}>{tier}</Text>
               <Text style={styles.loyaltyPoints}>{points} pts</Text>
@@ -200,7 +247,12 @@ export default function ProfileScreen() {
             <Text style={styles.loyaltyHint}>
               Earn 1 point per Rs. 100 · unlock VIP after 20 orders
             </Text>
-          </View>
+            <View style={styles.rewardsCta}>
+              <Gift size={14} color="#D9A51C" />
+              <Text style={styles.rewardsCtaText}>Browse rewards</Text>
+              <ChevronRight size={14} color="#D9A51C" />
+            </View>
+          </Pressable>
         ) : null}
 
         <View style={styles.sectionCard}>
@@ -514,7 +566,12 @@ export default function ProfileScreen() {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Add delivery address</Text>
-              <Pressable onPress={() => setAddressModal(false)}>
+              <Pressable
+                onPress={() => {
+                  setAddressModal(false);
+                  resetAddressForm();
+                }}
+              >
                 <X size={20} color="#3A2018" />
               </Pressable>
             </View>
@@ -541,12 +598,34 @@ export default function ProfileScreen() {
               ))}
             </View>
 
+            <Pressable
+              style={styles.locationBtn}
+              onPress={handleUseCurrentLocation}
+              disabled={addrLocating}
+              accessibilityRole="button"
+              accessibilityLabel="Use my current location"
+            >
+              {addrLocating ? (
+                <ActivityIndicator color="#3A2018" />
+              ) : (
+                <>
+                  <Navigation size={16} color="#3A2018" />
+                  <Text style={styles.locationBtnText}>
+                    Use my current location
+                  </Text>
+                </>
+              )}
+            </Pressable>
+
             <TextInput
               style={styles.input}
               placeholder="Street address"
               placeholderTextColor="#806D63"
               value={addrLine}
-              onChangeText={setAddrLine}
+              onChangeText={(t) => {
+                setAddrLine(t);
+                setAddrApproximate(false);
+              }}
             />
             <TextInput
               style={styles.input}
@@ -555,6 +634,13 @@ export default function ProfileScreen() {
               value={addrCity}
               onChangeText={setAddrCity}
             />
+            {addrLat != null && addrLng != null ? (
+              <Text style={styles.pinHint}>
+                {addrApproximate
+                  ? "Approximate pin saved from GPS — edit the street if needed."
+                  : `Pin saved: ${addrLat.toFixed(5)}, ${addrLng.toFixed(5)}`}
+              </Text>
+            ) : null}
 
             <Pressable
               style={styles.primaryBtn}
@@ -640,6 +726,41 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: "rgba(255,252,247,0.55)",
     marginTop: 4,
+  },
+  rewardsCta: {
+    marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  rewardsCtaText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#D9A51C",
+  },
+  locationBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    paddingVertical: 12,
+    marginBottom: 4,
+  },
+  locationBtnText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  pinHint: {
+    fontSize: 11,
+    color: "#806D63",
+    lineHeight: 15,
+    marginTop: -2,
   },
   avatar: {
     width: 52,

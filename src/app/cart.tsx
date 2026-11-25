@@ -47,6 +47,7 @@ import {
   PaymentInitiateError,
   validateVoucher,
 } from "@/lib/api";
+import { LiveVoucherBanner } from "@/components/LiveVoucherBanner";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
@@ -312,13 +313,15 @@ export default function CartScreen() {
   const [voucherBusy, setVoucherBusy] = useState(false);
   const [voucherDiscount, setVoucherDiscount] = useState(0);
 
-  const handleApplyVoucher = async () => {
-    if (!voucherCode.trim() || voucherBusy) return;
+  const handleApplyVoucher = async (codeOverride?: string) => {
+    const code = (codeOverride ?? voucherCode).trim();
+    if (!code || voucherBusy) return;
+    if (codeOverride) setVoucherCode(code);
     setVoucherBusy(true);
     try {
       const subtotal = items.reduce((s, i) => s + i.item_total, 0);
       const result = await validateVoucher({
-        code: voucherCode.trim(),
+        code,
         subtotal,
       });
       if (!result || result.discount_amount <= 0) {
@@ -1186,17 +1189,38 @@ export default function CartScreen() {
 
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Voucher / Promo Code</Text>
-              <View style={styles.voucherRow}>
+              <LiveVoucherBanner
+                compact
+                onSelectCode={(code) => {
+                  void handleApplyVoucher(code);
+                }}
+              />
+              {voucherDiscount > 0 ? (
+                <Text style={styles.voucherApplied}>
+                  Applied {voucherCode.toUpperCase()} — Rs. {voucherDiscount}{" "}
+                  off
+                </Text>
+              ) : null}
+              <View style={[styles.voucherRow, { marginTop: 10 }]}>
                 <TextInput
                   placeholder="Enter promo code"
                   placeholderTextColor="#806D63"
                   value={voucherCode}
-                  onChangeText={setVoucherCode}
+                  onChangeText={(t) => {
+                    setVoucherCode(t);
+                    setVoucherDiscount(0);
+                  }}
                   autoCapitalize="characters"
                   style={styles.voucherInput}
                 />
-                <Pressable style={styles.applyBtn} onPress={handleApplyVoucher}>
-                  <Text style={styles.applyBtnText}>Apply</Text>
+                <Pressable
+                  style={styles.applyBtn}
+                  onPress={() => void handleApplyVoucher()}
+                  disabled={voucherBusy}
+                >
+                  <Text style={styles.applyBtnText}>
+                    {voucherBusy ? "…" : "Apply"}
+                  </Text>
                 </Pressable>
               </View>
             </View>
@@ -1672,6 +1696,12 @@ const styles = StyleSheet.create({
   tipChipText: { fontSize: 12, fontWeight: "700", color: "#806D63" },
   tipChipTextActive: { color: "#FFFFFF" },
   voucherRow: { flexDirection: "row", gap: 8, marginTop: 4 },
+  voucherApplied: {
+    marginTop: 8,
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#4D8A35",
+  },
   voucherInput: {
     flex: 1,
     backgroundColor: "#F5EDE4",

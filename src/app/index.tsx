@@ -13,7 +13,6 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
-  MapPin,
   Clock,
   Sparkles,
   Plus,
@@ -38,6 +37,8 @@ import {
 } from "@/lib/restaurantDisplay";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
+import { FulfillmentBar } from "@/components/FulfillmentBar";
+import { LiveVoucherBanner } from "@/components/LiveVoucherBanner";
 import { HomeSearch, HomeSearchButton } from "@/components/HomeSearch";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { ScreenTransition } from "@/components/ScreenTransition";
@@ -57,11 +58,11 @@ export default function HomeScreen() {
   const router = useRouter();
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [voucherRefreshKey, setVoucherRefreshKey] = useState(0);
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
   const [flights, setFlights] = useState<CartFly[]>([]);
   const headerCartRef = useRef<View>(null);
   const floatingCartRef = useRef<View>(null);
-  const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const addItem = useCartStore((s) => s.addItem);
   const itemCount = useCartStore((s) => s.getItemCount());
   const cartTotal = useCartStore((s) => s.getTotal());
@@ -99,6 +100,7 @@ export default function HomeScreen() {
       customer ? fetchMyOrders({ force: true }) : Promise.resolve(),
       syncFavorites(),
     ]);
+    setVoucherRefreshKey((k) => k + 1);
   }, [customer, fetchMenu, fetchMyOrders, fetchStatus, syncFavorites]);
 
   const { refreshControlProps } = usePullToRefresh(onPullRefresh);
@@ -238,17 +240,7 @@ export default function HomeScreen() {
             <Text style={styles.brandTitle} numberOfLines={1}>
               {restaurant?.name || TENANT.displayName}
             </Text>
-            <Pressable
-              style={styles.addressRow}
-              onPress={() => router.push("/profile")}
-            >
-              <MapPin size={11} color="#806D63" />
-              <Text style={styles.addressText} numberOfLines={1}>
-                {selectedAddress
-                  ? `${selectedAddress.label}: ${selectedAddress.address_line_1}`
-                  : "Add a delivery address"}
-              </Text>
-            </Pressable>
+            <FulfillmentBar compact />
           </View>
         </View>
       </ScreenHeader>
@@ -293,6 +285,11 @@ export default function HomeScreen() {
             accessibilityLabel={`${restaurantShortName} hero`}
           />
         </View>
+
+        <LiveVoucherBanner
+          refreshKey={voucherRefreshKey}
+          onSelectCode={() => router.push("/cart")}
+        />
 
         {menuBooting ? (
           <HomeSkeleton />

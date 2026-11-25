@@ -1025,6 +1025,64 @@ export async function fetchLoyalty(): Promise<LoyaltySummary> {
   };
 }
 
+export type LoyaltyReward = {
+  id: number;
+  restaurant_id: number;
+  title: string;
+  description: string;
+  points_cost: number;
+  image_url: string;
+  menu_item_id: number | null;
+  menu_item_name: string | null;
+  menu_item_price: number | string | null;
+};
+
+export async function fetchLoyaltyRewards(): Promise<LoyaltyReward[]> {
+  const data = await apiFetch<unknown>("/api/accounts/rewards/", {}, true);
+  return unwrapList<LoyaltyReward>(data).map((r) => ({
+    id: Number(r.id),
+    restaurant_id: Number(r.restaurant_id),
+    title: String(r.title ?? ""),
+    description: String(r.description ?? ""),
+    points_cost: Number(r.points_cost ?? 0),
+    image_url: String(r.image_url ?? ""),
+    menu_item_id: r.menu_item_id != null ? Number(r.menu_item_id) : null,
+    menu_item_name: r.menu_item_name ? String(r.menu_item_name) : null,
+    menu_item_price:
+      r.menu_item_price != null ? Number(r.menu_item_price) : null,
+  }));
+}
+
+export async function redeemLoyaltyReward(rewardId: number): Promise<{
+  id: number;
+  points_spent: number;
+  loyalty_points: number;
+  order_id: number | null;
+  order_number: string | null;
+  message?: string;
+}> {
+  const raw = await apiFetch<{
+    id: number;
+    points_spent: number;
+    loyalty_points: number;
+    order_id?: number | null;
+    order_number?: string | null;
+    message?: string;
+  }>(
+    `/api/accounts/rewards/${rewardId}/redeem/`,
+    { method: "POST", body: JSON.stringify({}) },
+    true
+  );
+  return {
+    id: Number(raw.id),
+    points_spent: Number(raw.points_spent ?? 0),
+    loyalty_points: Number(raw.loyalty_points ?? 0),
+    order_id: raw.order_id != null ? Number(raw.order_id) : null,
+    order_number: raw.order_number ? String(raw.order_number) : null,
+    message: raw.message,
+  };
+}
+
 // ── Staff / Waiter ───────────────────────────────────────────────────
 
 export async function fetchTables(): Promise<RestaurantTable[]> {
@@ -1134,6 +1192,54 @@ export type VoucherValidation = {
   discount_percent?: number | null;
   message?: string;
 };
+
+export type LiveVoucher = {
+  id: number;
+  code: string;
+  description: string;
+  discount_type: "fixed" | "percent" | string;
+  discount_value: number;
+  max_discount: number | null;
+  min_subtotal: number;
+  valid_until: string | null;
+};
+
+/** Active promo codes published by the restaurant for this tenant. */
+export async function fetchLiveVouchers(): Promise<LiveVoucher[]> {
+  try {
+    const data = await apiFetch<unknown>(
+      `/api/vouchers/?restaurant_id=${TENANT.restaurantId}`,
+      {},
+      false
+    );
+    return unwrapList<Record<string, unknown>>(data).map((raw) => ({
+      id: Number(raw.id),
+      code: String(raw.code ?? "").toUpperCase(),
+      description: String(raw.description ?? ""),
+      discount_type: String(raw.discount_type ?? "fixed"),
+      discount_value: Number(raw.discount_value ?? 0),
+      max_discount:
+        raw.max_discount != null && raw.max_discount !== ""
+          ? Number(raw.max_discount)
+          : null,
+      min_subtotal: Number(raw.min_subtotal ?? 0),
+      valid_until: raw.valid_until ? String(raw.valid_until) : null,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export function formatVoucherOffer(v: LiveVoucher): string {
+  if (v.discount_type === "percent") {
+    const cap =
+      v.max_discount != null && Number.isFinite(v.max_discount)
+        ? ` (up to Rs. ${v.max_discount})`
+        : "";
+    return `${v.discount_value}% off${cap}`;
+  }
+  return `Rs. ${v.discount_value} off`;
+}
 
 /** Register an Expo/FCM device token for order push (best-effort paths). */
 export async function registerDevicePushToken(input: {

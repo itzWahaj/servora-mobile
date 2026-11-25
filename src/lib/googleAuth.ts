@@ -99,7 +99,7 @@ export async function signInWithGoogleIdToken(): Promise<string> {
     throw new GoogleSignInCancelledError();
   } catch (e: unknown) {
     if (e instanceof GoogleSignInCancelledError) throw e;
-    const err = e as { code?: string; message?: string };
+    const err = e as { code?: string | number; message?: string };
     if (err?.code === statusCodes.SIGN_IN_CANCELLED) {
       throw new GoogleSignInCancelledError();
     }
@@ -109,6 +109,20 @@ export async function signInWithGoogleIdToken(): Promise<string> {
     if (err?.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
       throw new Error("Google Play Services is required for Google Sign-In.");
     }
-    throw e instanceof Error ? e : new Error(String(err?.message || e));
+    const raw = String(err?.message || e || "");
+    // Code 10 / DEVELOPER_ERROR = package name + SHA-1 mismatch in Google Cloud.
+    if (
+      raw.includes("DEVELOPER_ERROR") ||
+      err?.code === 10 ||
+      err?.code === "10"
+    ) {
+      throw new Error(
+        "Google Sign-In is misconfigured for this build (DEVELOPER_ERROR). " +
+          "Add this app’s debug SHA-1 to an Android OAuth client in Google Cloud " +
+          "(package com.flashiptechnologies.foodieslounge). " +
+          "Run: npm run google:sha1"
+      );
+    }
+    throw e instanceof Error ? e : new Error(raw);
   }
 }

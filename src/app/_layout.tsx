@@ -18,6 +18,7 @@ import { useRestaurantStore } from '@/stores/useRestaurantStore';
 import { useCartStore } from '@/stores/useCartStore';
 import { useFavoritesStore } from '@/stores/useFavoritesStore';
 import { usePrefsStore } from '@/stores/usePrefsStore';
+import { useOfflineOrderQueue } from '@/stores/useOfflineOrderQueue';
 import { useDeepLinks } from '@/hooks/useDeepLinks';
 import { isStaffUser } from '@/lib/api';
 
@@ -31,6 +32,7 @@ export default function TabLayout() {
   const hydrateCart = useCartStore((s) => s.hydrate);
   const hydrateFavorites = useFavoritesStore((s) => s.hydrate);
   const hydratePrefs = usePrefsStore((s) => s.hydrate);
+  const hydrateOfflineQueue = useOfflineOrderQueue((s) => s.hydrate);
   const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
   const authReady = useAuthStore((s) => s.authReady);
   const customer = useAuthStore((s) => s.customer);
@@ -46,8 +48,16 @@ export default function TabLayout() {
     void hydrateCart();
     void hydrateFavorites();
     void hydratePrefs();
+    void hydrateOfflineQueue();
     void fetchStatus({ force: true });
-  }, [hydrateAuth, hydrateCart, hydrateFavorites, hydratePrefs, fetchStatus]);
+  }, [
+    hydrateAuth,
+    hydrateCart,
+    hydrateFavorites,
+    hydratePrefs,
+    hydrateOfflineQueue,
+    fetchStatus,
+  ]);
 
   // Keep clock / wifi / battery visible (splash Modal can hide them on Android).
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import * as Linking from "expo-linking";
-import { useRouter } from "expo-router";
+import { useRouter, type Href } from "expo-router";
+import { useOrdersFocusStore } from "@/stores/useOrdersFocusStore";
 
 /**
  * Handle foodieslounge://… and https universal-style paths into tabs.
@@ -10,7 +11,7 @@ import { useRouter } from "expo-router";
  *   foodieslounge://menu
  *   foodieslounge://cart
  */
-function routeFromUrl(url: string): string | null {
+function routeFromUrl(url: string): Href | null {
   try {
     const parsed = Linking.parse(url);
     const path = (parsed.path || "").replace(/^\//, "");
@@ -18,7 +19,16 @@ function routeFromUrl(url: string): string | null {
     const raw = path || host;
     if (!raw) return "/";
 
-    if (raw === "orders" || raw.startsWith("orders/")) return "/orders";
+    const ordersMatch = raw.match(/^orders\/(\d+)/i);
+    if (ordersMatch) {
+      const orderId = Number(ordersMatch[1]);
+      if (Number.isFinite(orderId) && orderId > 0) {
+        useOrdersFocusStore.getState().setFocusOrderId(orderId);
+      }
+      return "/orders";
+    }
+
+    if (raw === "orders") return "/orders";
     if (raw === "menu" || raw.startsWith("menu/")) return "/menu";
     if (raw === "cart") return "/cart";
     if (raw === "profile") return "/profile";
@@ -36,7 +46,7 @@ export function useDeepLinks() {
   useEffect(() => {
     const go = (url: string) => {
       const href = routeFromUrl(url);
-      if (href) router.navigate(href as "/");
+      if (href) router.navigate(href);
     };
 
     void Linking.getInitialURL().then((url) => {

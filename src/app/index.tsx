@@ -215,6 +215,7 @@ export default function HomeScreen() {
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScreenTransition route="/">
       <ScreenHeader
+        style={styles.headerNoDivider}
         right={
           <View style={styles.headerActions}>
             <HomeSearchButton onPress={() => setSearchOpen(true)} />
@@ -236,14 +237,15 @@ export default function HomeScreen() {
       >
         <View style={styles.locationContainer}>
           <Image source={logo} style={styles.brandLogo} resizeMode="contain" />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.brandTitle} numberOfLines={1}>
-              {restaurant?.name || TENANT.displayName}
-            </Text>
-            <FulfillmentBar compact />
-          </View>
+          <Text style={styles.brandTitle} numberOfLines={1}>
+            {restaurant?.name || TENANT.displayName}
+          </Text>
         </View>
       </ScreenHeader>
+
+      <View style={styles.fulfillmentPad}>
+        <FulfillmentBar />
+      </View>
 
       <StoreStatusBanner />
 
@@ -604,6 +606,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     flex: 1,
+    minWidth: 0,
   },
   brandLogo: {
     width: 40,
@@ -612,24 +615,27 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#E9DED5",
+    flexShrink: 0,
   },
   brandTitle: {
+    flex: 1,
+    minWidth: 0,
     fontSize: 17,
     fontWeight: "800",
     color: "#2B1A15",
     letterSpacing: -0.3,
   },
-  addressRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    marginTop: 2,
-    maxWidth: 200,
+  headerNoDivider: {
+    borderBottomWidth: 0,
+    paddingBottom: 4,
   },
-  addressText: {
-    fontSize: 11,
-    color: "#806D63",
-    flexShrink: 1,
+  fulfillmentPad: {
+    paddingHorizontal: 16,
+    paddingTop: 2,
+    paddingBottom: 12,
+    backgroundColor: "#FFFCF7",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#E9DED5",
   },
   headerActions: {
     flexDirection: "row",

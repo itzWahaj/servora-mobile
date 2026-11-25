@@ -18,6 +18,10 @@ expo-env.d.ts
 *.key
 *.mobileprovision
 
+# EAS / local release signing (never commit)
+credentials.json
+credentials/
+
 # Metro
 .metro-health-check*
 

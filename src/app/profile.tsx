@@ -40,6 +40,7 @@ import {
   cityFromAddress,
   formatOperatingHours,
 } from "@/lib/restaurantDisplay";
+import { isValidPkMobile, normalizePkMobile } from "@/lib/phone";
 import type { Address, LoyaltySummary } from "@/types";
 
 export default function ProfileScreen() {
@@ -50,6 +51,7 @@ export default function ProfileScreen() {
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
   const logout = useAuthStore((s) => s.logout);
   const addAddress = useAuthStore((s) => s.addAddress);
+  const updatePhone = useAuthStore((s) => s.updatePhone);
   const restaurant = useRestaurantStore((s) => s.restaurant);
   const favoriteCount = useFavoritesStore((s) => s.ids.length);
   const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
@@ -114,6 +116,49 @@ export default function ProfileScreen() {
   const [deleteModal, setDeleteModal] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [phoneModal, setPhoneModal] = useState(false);
+  const [phoneDraft, setPhoneDraft] = useState("");
+  const [phoneError, setPhoneError] = useState("");
+  const [phoneBusy, setPhoneBusy] = useState(false);
+
+  const hasPhone = Boolean(customer?.phone?.trim());
+
+  const openPhoneModal = () => {
+    setPhoneDraft(normalizePkMobile(customer?.phone || ""));
+    setPhoneError("");
+    setPhoneModal(true);
+  };
+
+  const handleSavePhone = async () => {
+    const normalized = normalizePkMobile(phoneDraft);
+    if (!normalized) {
+      setPhoneError("Enter your mobile number");
+      return;
+    }
+    if (!isValidPkMobile(normalized)) {
+      setPhoneError("Use format 03######### (11 digits)");
+      return;
+    }
+    setPhoneBusy(true);
+    setPhoneError("");
+    try {
+      await updatePhone(normalized);
+      setPhoneModal(false);
+      showAlert(
+        hasPhone ? "Phone number updated." : "Phone number saved.",
+        "Profile"
+      );
+    } catch (e) {
+      setPhoneError(
+        errorMessage(
+          e,
+          "Couldn’t save that number. It may already be on another account."
+        )
+      );
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
 
   const contactPhone = restaurant?.phone || "";
   const contactAddress = restaurant?.address || "";
@@ -192,6 +237,7 @@ export default function ProfileScreen() {
       <ScreenHeader
         title="Profile"
         subtitle={customer?.name || "Signed in"}
+        showBack
       />
 
       <ScrollView
@@ -210,9 +256,28 @@ export default function ProfileScreen() {
             <Text style={styles.customerName}>
               {customer?.name || "Customer"}
             </Text>
-            <Text style={styles.customerPhone}>
-              {customer?.phone || "No phone on file"}
-            </Text>
+            <Pressable
+              onPress={openPhoneModal}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={
+                hasPhone ? "Edit phone number" : "Add phone number"
+              }
+            >
+              <Text
+                style={[
+                  styles.customerPhone,
+                  !hasPhone && styles.customerPhoneMissing,
+                ]}
+              >
+                {hasPhone
+                  ? customer?.phone
+                  : "Add phone number"}
+              </Text>
+              <Text style={styles.phoneHint}>
+                {hasPhone ? "Tap to edit" : "Needed for delivery updates"}
+              </Text>
+            </Pressable>
             <Text style={styles.customerEmail}>
               {customer?.email || "No email on file"}
             </Text>
@@ -476,16 +541,52 @@ export default function ProfileScreen() {
             <Pressable
               style={styles.deleteBtn}
               onPress={() => {
+                const needsPassword = customer?.has_usable_password !== false;
+                if (needsPassword) {
+                  showConfirm({
+                    title: "Delete account?",
+                    message:
+                      "This permanently removes your login for this restaurant. You’ll confirm with your password next.",
+                    confirmLabel: "Continue",
+                    cancelLabel: "Keep account",
+                    destructive: true,
+                    onConfirm: () => {
+                      setDeletePassword("");
+                      setDeleteModal(true);
+                    },
+                  });
+                  return;
+                }
+                // Google-only — no local password to confirm with.
                 showConfirm({
                   title: "Delete account?",
                   message:
-                    "This permanently removes your login for this restaurant. You’ll confirm with your password next.",
-                  confirmLabel: "Continue",
+                    "This permanently removes your Google-linked login for this restaurant. This can’t be undone.",
+                  confirmLabel: "Delete forever",
                   cancelLabel: "Keep account",
                   destructive: true,
                   onConfirm: () => {
-                    setDeletePassword("");
-                    setDeleteModal(true);
+                    void (async () => {
+                      setDeleteBusy(true);
+                      try {
+                        await deleteAccount({ confirm: true });
+                        await logout();
+                        showAlert(
+                          "Your account has been deleted.",
+                          "Account deleted"
+                        );
+                      } catch (e) {
+                        showAlert(
+                          errorMessage(
+                            e,
+                            "Could not delete the account. Try again or ask support."
+                          ),
+                          "Delete failed"
+                        );
+                      } finally {
+                        setDeleteBusy(false);
+                      }
+                    })();
                   },
                 });
               }}
@@ -497,6 +598,58 @@ export default function ProfileScreen() {
           </>
         ) : null}
       </ScrollView>
+
+      <Modal visible={phoneModal} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {hasPhone ? "Edit phone" : "Add phone"}
+              </Text>
+              <Pressable
+                onPress={() => !phoneBusy && setPhoneModal(false)}
+                accessibilityLabel="Close"
+              >
+                <X size={20} color="#3A2018" />
+              </Pressable>
+            </View>
+            <Text style={styles.deleteModalCopy}>
+              We’ll use this for delivery and order updates. Google sign-in
+              doesn’t share your number, so you can add it here.
+            </Text>
+            <TextInput
+              style={[styles.input, phoneError ? styles.inputError : null]}
+              placeholder="03#########"
+              placeholderTextColor="#806D63"
+              keyboardType="phone-pad"
+              value={phoneDraft}
+              onChangeText={(t) => {
+                setPhoneDraft(normalizePkMobile(t));
+                setPhoneError("");
+              }}
+              editable={!phoneBusy}
+              maxLength={11}
+              autoComplete="tel"
+            />
+            {phoneError ? (
+              <Text style={styles.fieldError}>{phoneError}</Text>
+            ) : null}
+            <Pressable
+              style={[styles.primaryBtn, phoneBusy && { opacity: 0.6 }]}
+              disabled={phoneBusy}
+              onPress={() => {
+                void handleSavePhone();
+              }}
+            >
+              {phoneBusy ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>Save phone</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={deleteModal} transparent animationType="fade">
         <View style={styles.modalOverlay}>
@@ -790,9 +943,30 @@ const styles = StyleSheet.create({
     color: "#806D63",
     marginTop: 2,
   },
+  customerPhoneMissing: {
+    color: "#8A5A28",
+    fontWeight: "700",
+  },
+  phoneHint: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#D9A51C",
+    marginTop: 2,
+    marginBottom: 2,
+  },
   customerEmail: {
     fontSize: 11,
     color: "#806D63",
+  },
+  inputError: {
+    borderWidth: 1,
+    borderColor: "#D9362B",
+  },
+  fieldError: {
+    color: "#D9362B",
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: -2,
   },
   sectionCard: {
     backgroundColor: "#FFFFFF",

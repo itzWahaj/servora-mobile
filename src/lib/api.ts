@@ -49,6 +49,27 @@ export class PaymentInitiateError extends Error {
   }
 }
 
+/** Structured API failure — keeps Django field errors for form UIs. */
+export class ApiError extends Error {
+  status: number;
+  fields: Record<string, string>;
+
+  constructor(
+    message: string,
+    status = 400,
+    fields: Record<string, string> = {}
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.fields = fields;
+  }
+}
+
+export function isApiError(e: unknown): e is ApiError {
+  return e instanceof ApiError;
+}
+
 export type CreateOrderResult = {
   order: CustomerOrder;
   paymentRedirectUrl: string | null;
@@ -176,15 +197,41 @@ function extractErrorMessage(
   return null;
 }
 
-async function parseError(res: Response): Promise<string> {
+function extractFieldErrors(body: unknown): Record<string, string> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return {};
+  const fields: Record<string, string> = {};
+  for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    if (
+      ["detail", "message", "error", "non_field_errors"].includes(key) &&
+      key !== "detail"
+    ) {
+      continue;
+    }
+    const msg = extractErrorMessage(value, 0);
+    if (msg) {
+      // Prefer bare message for known form fields (UI already labels them).
+      const bare =
+        key === "detail"
+          ? msg
+          : msg.replace(new RegExp(`^${key.replace(/_/g, " ")}:\\s*`, "i"), "");
+      fields[key] = bare || msg;
+    }
+  }
+  return fields;
+}
+
+async function parseError(res: Response): Promise<ApiError> {
   try {
     const body = await res.json();
+    const fields = extractFieldErrors(body);
     const msg = extractErrorMessage(body);
-    if (msg && msg !== "[object Object]") return msg;
+    if (msg && msg !== "[object Object]") {
+      return new ApiError(msg, res.status, fields);
+    }
   } catch {
     /* ignore */
   }
-  return `API error (${res.status})`;
+  return new ApiError(`API error (${res.status})`, res.status);
 }
 
 async function apiFetch<T>(
@@ -221,13 +268,13 @@ async function apiFetch<T>(
       }
     }
 
-    if (!res.ok) throw new Error(await parseError(res));
+    if (!res.ok) throw await parseError(res);
     if (res.status === 204) return null as T;
     return (await res.json()) as T;
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  if (!res.ok) throw new Error(await parseError(res));
+  if (!res.ok) throw await parseError(res);
   if (res.status === 204) return null as T;
   return (await res.json()) as T;
 }
@@ -290,6 +337,7 @@ type ApiUser = {
   email: string;
   phone?: string | null;
   role?: string;
+  has_usable_password?: boolean;
   customer_profile?: {
     full_name?: string;
     avatar_url?: string;
@@ -447,6 +495,7 @@ export function mapUserToCustomer(raw: ApiUser): CustomerProfile {
     orders_count: Number(profile?.orders_count ?? 0),
     lifetime_spend: Number(profile?.lifetime_spend ?? 0),
     favorites_count: Number(profile?.favorites_count ?? 0),
+    has_usable_password: raw.has_usable_password !== false,
     staff_role,
     membership_role: staff_role,
   };
@@ -723,6 +772,20 @@ export async function register(input: {
   });
 }
 
+/** Update signed-in user's phone (e.g. after Google sign-in). */
+export async function updateMyPhone(phone: string): Promise<CustomerProfile> {
+  const normalized = phone.trim();
+  await apiFetch(
+    "/api/auth/users/me/",
+    {
+      method: "PATCH",
+      body: JSON.stringify({ phone: normalized || null }),
+    },
+    true
+  );
+  return fetchMe();
+}
+
 export async function fetchMe(): Promise<CustomerProfile> {
   try {
     const raw = await apiFetch<ApiUser>("/api/accounts/me/", {}, true);
@@ -850,14 +913,18 @@ export async function createOrder(input: {
     tip_amount: input.orderType === "delivery" ? input.tipAmount || 0 : 0,
     items: input.items.map((item) => {
       const notes = item.notes?.trim() || "";
+      const isReward = item.loyalty_reward_id != null;
       const row: Record<string, unknown> = {
         menu_item_id: item.menu_item.id,
-        quantity: item.quantity,
-        modifiers: item.selected_modifiers.map((m) => ({
-          modifier_id: m.id,
-        })),
+        quantity: isReward ? 1 : item.quantity,
+        modifiers: isReward
+          ? []
+          : item.selected_modifiers.map((m) => ({
+              modifier_id: m.id,
+            })),
       };
       if (notes) row.notes = notes;
+      if (isReward) row.loyalty_reward_id = item.loyalty_reward_id;
       return row;
     }),
   };
@@ -1161,10 +1228,17 @@ export async function updateOrderStatus(
   return mapOrder(raw);
 }
 
-/** Djoser-style password reset request. */
-export async function requestPasswordReset(email: string): Promise<void> {
-  await apiFetch(
-    "/api/auth/users/reset_password/",
+/** Request a 6-digit email OTP to reset password. */
+export async function requestPasswordReset(email: string): Promise<{
+  expires_in?: number;
+  resend_in?: number;
+}> {
+  return apiFetch<{
+    expires_in?: number;
+    resend_in?: number;
+    detail?: string;
+  }>(
+    "/api/auth/password-reset/request/",
     {
       method: "POST",
       body: JSON.stringify({ email: email.trim() }),
@@ -1173,17 +1247,118 @@ export async function requestPasswordReset(email: string): Promise<void> {
   );
 }
 
-/** Delete the signed-in account (Djoser: current_password required). */
-export async function deleteAccount(currentPassword: string): Promise<void> {
+/** Invalidate an outstanding OTP when the customer leaves the reset flow. */
+export async function cancelPasswordReset(email: string): Promise<void> {
+  try {
+    await apiFetch(
+      "/api/auth/password-reset/cancel/",
+      {
+        method: "POST",
+        body: JSON.stringify({ email: email.trim() }),
+      },
+      false
+    );
+  } catch {
+    // Best-effort — UI should still clear local timer state.
+  }
+}
+
+/** Validate the email OTP before showing the new-password form. */
+export async function verifyPasswordResetOtp(input: {
+  email: string;
+  otp: string;
+}): Promise<void> {
   await apiFetch(
-    "/api/auth/users/me/",
+    "/api/auth/password-reset/verify/",
     {
-      method: "DELETE",
-      body: JSON.stringify({ current_password: currentPassword }),
+      method: "POST",
+      body: JSON.stringify({
+        email: input.email.trim(),
+        otp: input.otp.trim(),
+      }),
     },
+    false
+  );
+}
+
+/** After OTP is verified, set a new password. */
+export async function confirmPasswordReset(input: {
+  email: string;
+  otp: string;
+  new_password: string;
+}): Promise<void> {
+  await apiFetch(
+    "/api/auth/password-reset/confirm/",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        email: input.email.trim(),
+        otp: input.otp.trim(),
+        new_password: input.new_password,
+      }),
+    },
+    false
+  );
+}
+
+/**
+ * Delete the signed-in account.
+ * Password accounts: pass currentPassword.
+ * Google / no-password accounts: pass { confirm: true }.
+ */
+export async function deleteAccount(
+  input: string | { confirm: true }
+): Promise<void> {
+  const body =
+    typeof input === "string"
+      ? { current_password: input }
+      : { confirm: true };
+  try {
+    await apiFetch(
+      "/api/accounts/me/",
+      {
+        method: "DELETE",
+        body: JSON.stringify(body),
+      },
+      true
+    );
+  } catch (e) {
+    // Fallback for older backends that only expose Djoser delete.
+    if (typeof input === "string") {
+      await apiFetch(
+        "/api/auth/users/me/",
+        {
+          method: "DELETE",
+          body: JSON.stringify({ current_password: input }),
+        },
+        true
+      );
+    } else {
+      throw e;
+    }
+  }
+  await clearTokens();
+}
+
+/** Retry / resume payment for an existing order (wallet redirect when available). */
+export async function initiatePaymentForOrder(input: {
+  orderId: number;
+  paymentMethod: PaymentMethod;
+  transferReference?: string;
+}): Promise<{ redirectUrl: string | null }> {
+  const body: Record<string, unknown> = {
+    order_id: input.orderId,
+    method: input.paymentMethod,
+  };
+  if (input.transferReference?.trim()) {
+    body.transfer_reference = input.transferReference.trim();
+  }
+  const pay = await apiFetch<unknown>(
+    "/api/payments/initiate/",
+    { method: "POST", body: JSON.stringify(body) },
     true
   );
-  await clearTokens();
+  return { redirectUrl: pickPaymentRedirect(pay) };
 }
 
 export type VoucherValidation = {

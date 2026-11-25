@@ -13,6 +13,7 @@ import {
   register as apiRegister,
   setDefaultAddress,
   setSessionInvalidatedHandler,
+  updateMyPhone,
 } from "@/lib/api";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
@@ -46,6 +47,8 @@ interface AuthState {
     latitude?: number | null;
     longitude?: number | null;
   }) => Promise<Address>;
+  /** Save / update phone on the signed-in account (Google users often lack one). */
+  updatePhone: (phone: string) => Promise<void>;
   /** Create/reuse guest customer + address, then hydrate session */
   ensureGuestCheckout: (draft: GuestDeliveryDraft) => Promise<Address>;
 }
@@ -221,6 +224,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     void setDefaultAddress(address.id).catch(() => {
       /* best-effort sync */
     });
+  },
+
+  updatePhone: async (phone) => {
+    const customer = await updateMyPhone(phone);
+    set({ customer });
   },
 
   addAddress: async (input) => {

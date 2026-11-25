@@ -244,6 +244,7 @@ export default function MenuScreen() {
       <ScreenHeader
         title="Menu"
         subtitle="Pizza, fries, rolls & more"
+        showBack
         right={
           <View ref={cartRef} collapsable={false}>
             <Pressable

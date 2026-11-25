@@ -16,6 +16,13 @@ interface CartState {
     quantity: number,
     notes?: string
   ) => void;
+  /** Free reward line — points are deducted only when the order is placed. */
+  addRewardItem: (input: {
+    menuItem: MenuItem;
+    rewardId: number;
+    pointsCost: number;
+    title?: string;
+  }) => void;
   updateItem: (
     cartId: string,
     menuItem: MenuItem,
@@ -29,6 +36,7 @@ interface CartState {
 
   getItemCount: () => number;
   getSubtotal: () => number;
+  getRewardPointsReserved: () => number;
   getDeliveryFee: () => number;
   getTax: () => number;
   getTaxRate: () => number;
@@ -82,9 +90,55 @@ export const useCartStore = create<CartState>((set, get) => ({
     });
   },
 
+  addRewardItem: ({ menuItem, rewardId, pointsCost, title }) => {
+    const cartId = `reward-${rewardId}-${Date.now()}`;
+    const freeItem: MenuItem = {
+      ...menuItem,
+      price: 0,
+      modifiers: [],
+    };
+    set((state) => {
+      const items = [
+        ...state.items,
+        {
+          cart_id: cartId,
+          menu_item: freeItem,
+          quantity: 1,
+          selected_modifiers: [],
+          item_total: 0,
+          notes: title ? `Reward: ${title}` : "Loyalty reward",
+          loyalty_reward_id: rewardId,
+          loyalty_points_cost: pointsCost,
+        },
+      ];
+      persistItems(items);
+      return { items };
+    });
+  },
+
   updateItem: (cartId, menuItem, selectedModifiers, quantity, notes) => {
     if (quantity <= 0) {
       get().removeItem(cartId);
+      return;
+    }
+    const existing = get().items.find((i) => i.cart_id === cartId);
+    // Reward lines stay free and qty 1 — edit only notes.
+    if (existing?.loyalty_reward_id) {
+      set((state) => {
+        const items = state.items.map((item) => {
+          if (item.cart_id !== cartId) return item;
+          return {
+            ...item,
+            notes,
+            quantity: 1,
+            selected_modifiers: [],
+            item_total: 0,
+            menu_item: { ...item.menu_item, price: 0 },
+          };
+        });
+        persistItems(items);
+        return { items };
+      });
       return;
     }
     const modTotal = selectedModifiers.reduce(
@@ -123,6 +177,12 @@ export const useCartStore = create<CartState>((set, get) => ({
       return;
     }
 
+    const existing = get().items.find((i) => i.cart_id === cartId);
+    // One free treat per reward add — don't let qty inflate points/cost.
+    if (existing?.loyalty_reward_id) {
+      return;
+    }
+
     set((state) => {
       const items = state.items.map((item) => {
         if (item.cart_id !== cartId) return item;
@@ -154,6 +214,16 @@ export const useCartStore = create<CartState>((set, get) => ({
 
   getSubtotal: () =>
     get().items.reduce((acc, item) => acc + item.item_total, 0),
+
+  getRewardPointsReserved: () =>
+    get().items.reduce(
+      (acc, item) =>
+        acc +
+        (item.loyalty_reward_id
+          ? Number(item.loyalty_points_cost || 0) * item.quantity
+          : 0),
+      0
+    ),
 
   getOrderType: () => usePrefsStore.getState().orderType,
 

@@ -1,5 +1,12 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  Vibration,
+  View,
+  type ViewProps,
+} from 'react-native';
 import { useAndroidBackNavigation } from '@/hooks/useAndroidBackNavigation';
 import Animated, {
   Easing,
@@ -22,7 +29,6 @@ import {
   TabTrigger,
   TabSlot,
   TabTriggerSlotProps,
-  TabListProps,
 } from 'expo-router/ui';
 import {
   Home,
@@ -149,23 +155,33 @@ export default function FloatingTabs() {
     <Tabs style={styles.tabsRoot}>
       <TabSlot style={styles.slot} detachInactiveScreens={false} />
 
-      <TabList asChild>
-        <OmnitrixDial onActiveChange={setDialActive}>
-          {TABS.map((tab, index) => (
-            <TabTrigger key={tab.name} name={tab.name} href={tab.href} asChild>
-              <DialPod
-                index={index}
-                icon={tab.icon}
-                label={tab.label}
-                badge={
-                  tab.name === 'cart' && itemCount > 0 ? itemCount : undefined
-                }
-                dot={tab.name === 'orders' && hasActiveOrder}
-              />
-            </TabTrigger>
-          ))}
-        </OmnitrixDial>
+      {/*
+        Route registry (hidden). Must include every screen under Tabs —
+        e.g. /rewards — or web falls back to the first tab (/menu).
+      */}
+      <TabList style={styles.hiddenTabList}>
+        {TABS.map((tab) => (
+          <TabTrigger key={tab.name} name={tab.name} href={tab.href} />
+        ))}
+        <TabTrigger name="rewards" href="/rewards" />
       </TabList>
+
+      {/* Visible dial — TabTriggers reference names only (no href). */}
+      <OmnitrixDial onActiveChange={setDialActive}>
+        {TABS.map((tab, index) => (
+          <TabTrigger key={tab.name} name={tab.name} asChild>
+            <DialPod
+              index={index}
+              icon={tab.icon}
+              label={tab.label}
+              badge={
+                tab.name === 'cart' && itemCount > 0 ? itemCount : undefined
+              }
+              dot={tab.name === 'orders' && hasActiveOrder}
+            />
+          </TabTrigger>
+        ))}
+      </OmnitrixDial>
 
       <QuickCallFab blocked={dialActive} />
     </Tabs>
@@ -381,7 +397,7 @@ function OmnitrixDial({
   children,
   onActiveChange,
   ...rest
-}: TabListProps & { onActiveChange?: (active: boolean) => void }) {
+}: ViewProps & { onActiveChange?: (active: boolean) => void }) {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
   const router = useRouter();
@@ -764,6 +780,9 @@ const styles = StyleSheet.create({
   },
   slot: {
     flex: 1,
+  },
+  hiddenTabList: {
+    display: 'none',
   },
   host: {
     ...StyleSheet.absoluteFillObject,

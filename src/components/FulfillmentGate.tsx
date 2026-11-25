@@ -69,7 +69,8 @@ export function FulfillmentGate() {
   const brandLogo = getTenantLogo(restaurant?.logo_url);
   const displayName = restaurant?.name || TENANT.displayName;
   const pickupAddress =
-    restaurant?.address || "Pickup address will appear once set by the lounge.";
+    restaurant?.address?.trim() ||
+    "Pickup at the counter — ask staff when you arrive";
 
   const formValid = useMemo(() => {
     return street.trim().length >= 5 && city.trim().length >= 2;

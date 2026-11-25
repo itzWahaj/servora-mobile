@@ -53,6 +53,8 @@
     "icons:prepare": "node ./scripts/prepare-tenant-icons.js",
     "icons:fetch": "node ./scripts/fetch-tenant-logo.js",
     "tenants": "node ./scripts/list-tenants.js",
+    "google:sha1": "node ./scripts/print-android-sha1.js",
+    "google:use-production-keystore": "node ./scripts/use-production-keystore.js",
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",

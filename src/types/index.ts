@@ -73,6 +73,9 @@ export interface CartItem {
   selected_modifiers: CartItemModifier[];
   item_total: number;
   notes?: string;
+  /** Loyalty reward — free in cart; points deducted only when the order is placed. */
+  loyalty_reward_id?: number;
+  loyalty_points_cost?: number;
 }
 
 export interface Address {
@@ -106,6 +109,8 @@ export interface CustomerProfile {
   orders_count?: number;
   lifetime_spend?: number;
   favorites_count?: number;
+  /** False for Google-only accounts (no local password). */
+  has_usable_password?: boolean;
   /** Set when user has restaurant staff membership / staff_profile */
   staff_role?: StaffAppRole | null;
   membership_role?: string | null;

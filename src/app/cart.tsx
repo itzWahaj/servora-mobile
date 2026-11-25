@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Linking,
+  Modal,
 } from "react-native";
 import {
   SafeAreaView,
@@ -34,6 +35,7 @@ import {
   Sparkles,
   MessageSquare,
   Navigation,
+  X,
 } from "lucide-react-native";
 import * as Location from "expo-location";
 import * as ImagePicker from "expo-image-picker";
@@ -41,12 +43,16 @@ import { useCartStore } from "@/stores/useCartStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useOrderStore } from "@/stores/useOrderStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
-import { errorMessage, showAlert } from "@/stores/useAlertStore";
+import { useOfflineOrderQueue } from "@/stores/useOfflineOrderQueue";
+import { useOrdersFocusStore } from "@/stores/useOrdersFocusStore";
+import { errorMessage, showAlert, showConfirm } from "@/stores/useAlertStore";
 import { formatGeocodedAddress } from "@/lib/formatGeocodedAddress";
 import {
+  fetchMe,
   PaymentInitiateError,
   validateVoucher,
 } from "@/lib/api";
+import NetInfo from "@react-native-community/netinfo";
 import { LiveVoucherBanner } from "@/components/LiveVoucherBanner";
 import { useMenuStore } from "@/stores/useMenuStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
@@ -57,6 +63,7 @@ import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { resolveMenuImageUrl } from "@/lib/menuImages";
 import { cityFromAddress } from "@/lib/restaurantDisplay";
+import { isValidPkMobile, normalizePkMobile } from "@/lib/phone";
 import {
   CartItem,
   CartItemModifier,
@@ -155,13 +162,19 @@ export default function CartScreen() {
     getPayableTotal,
     getMinOrderAmount,
     meetsMinOrder,
+    getRewardPointsReserved,
   } = useCartStore();
 
+  const rewardPointsReserved = getRewardPointsReserved();
+  const customer = useAuthStore((s) => s.customer);
+  const loyaltyPoints = customer?.loyalty_points ?? 0;
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const addresses = useAuthStore((s) => s.addresses);
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
   const addAddress = useAuthStore((s) => s.addAddress);
+  const updatePhone = useAuthStore((s) => s.updatePhone);
   const placeOrder = useOrderStore((s) => s.placeOrder);
+  const enqueueOfflineOrder = useOfflineOrderQueue((s) => s.enqueue);
   const isPlacing = useOrderStore((s) => s.isPlacing);
   const isAcceptingOrders = useRestaurantStore((s) => s.isAcceptingOrders);
   const restaurant = useRestaurantStore((s) => s.restaurant);
@@ -222,6 +235,21 @@ export default function CartScreen() {
     quantity: number;
     notes: string;
   } | null>(null);
+  const [phoneModal, setPhoneModal] = useState(false);
+  const [phoneDraft, setPhoneDraft] = useState("");
+  const [phoneError, setPhoneError] = useState("");
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [placeAfterPhone, setPlaceAfterPhone] = useState(false);
+
+  const accountPhone = (customer?.phone || "").trim();
+  const hasAccountPhone = Boolean(accountPhone);
+
+  const openPhoneGate = (thenPlace: boolean) => {
+    setPhoneDraft(normalizePkMobile(accountPhone));
+    setPhoneError("");
+    setPlaceAfterPhone(thenPlace);
+    setPhoneModal(true);
+  };
 
   const resolveFullItem = (item: MenuItem): MenuItem => {
     const fromStore = menuItems.find((m) => m.id === item.id);
@@ -459,6 +487,11 @@ export default function CartScreen() {
       return;
     }
     if (step === "payment") {
+      // Phone is required before review / place — Google accounts often lack one.
+      if (!hasAccountPhone) {
+        openPhoneGate(false);
+        return;
+      }
       setStep("review");
       setOrderExpanded(false);
     }
@@ -470,14 +503,65 @@ export default function CartScreen() {
     else if (step === "review") setStep("payment");
   };
 
+  const handleSaveCheckoutPhone = async () => {
+    const normalized = normalizePkMobile(phoneDraft);
+    if (!normalized) {
+      setPhoneError("Enter your mobile number");
+      return;
+    }
+    if (!isValidPkMobile(normalized)) {
+      setPhoneError("Use format 03######### (11 digits)");
+      return;
+    }
+    setPhoneBusy(true);
+    setPhoneError("");
+    try {
+      await updatePhone(normalized);
+      setPhoneModal(false);
+      const shouldPlace = placeAfterPhone;
+      setPlaceAfterPhone(false);
+      if (shouldPlace) {
+        await handlePlaceOrder();
+      } else if (step === "payment") {
+        setStep("review");
+        setOrderExpanded(false);
+      }
+    } catch (e) {
+      setPhoneError(
+        errorMessage(
+          e,
+          "Couldn’t save that number. It may already be on another account."
+        )
+      );
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
   const handlePlaceOrder = async () => {
     if (items.length === 0) return;
+    // Hard gate — never place without a phone on the account.
+    const phoneNow = (
+      useAuthStore.getState().customer?.phone || ""
+    ).trim();
+    if (!phoneNow) {
+      openPhoneGate(true);
+      return;
+    }
     await fetchStoreStatus({ force: true });
     if (useRestaurantStore.getState().isAcceptingOrders !== true) {
       showAlert(
         "Orders are paused — the store is closed right now.",
         "Store closed"
       );
+      return;
+    }
+    if (rewardPointsReserved > 0 && loyaltyPoints < rewardPointsReserved) {
+      showAlert(
+        `You need ${rewardPointsReserved} points for the rewards in your cart, but you have ${loyaltyPoints}. Remove a reward or earn a few more points.`,
+        "Not enough points"
+      );
+      setStep("cart");
       return;
     }
     if (belowMin) {
@@ -512,7 +596,35 @@ export default function CartScreen() {
         }
       }
 
-      await placeOrder({
+      const net = await NetInfo.fetch();
+      const online =
+        net.isConnected === true && net.isInternetReachable !== false;
+      if (!online) {
+        await enqueueOfflineOrder({
+          items,
+          address,
+          paymentMethod,
+          orderType,
+          specialInstructions: kitchenNotes.trim(),
+          tipAmount: tip,
+          voucherCode:
+            voucherDiscount > 0 && voucherCode.trim()
+              ? voucherCode.trim()
+              : undefined,
+          transferReference: isTransferMethod(paymentMethod)
+            ? transferReference.trim()
+            : undefined,
+          proofImageUri: isTransferMethod(paymentMethod) ? proofImageUri : null,
+        });
+        clearCart();
+        showAlert(
+          "You’re offline — we saved this order and will send it when you’re back online.",
+          "Queued"
+        );
+        return;
+      }
+
+      const order = await placeOrder({
         items,
         address,
         paymentMethod,
@@ -529,6 +641,14 @@ export default function CartScreen() {
         proofImageUri: isTransferMethod(paymentMethod) ? proofImageUri : null,
       });
       clearCart();
+      useOrdersFocusStore.getState().setFocusOrderId(order.id);
+      // Points were deducted on the server when the order was created.
+      try {
+        const me = await fetchMe();
+        useAuthStore.setState({ customer: me });
+      } catch {
+        /* balance will refresh on next hydrate */
+      }
       const redirect = useOrderStore.getState().lastPaymentRedirectUrl;
       if (redirect) {
         useOrderStore.getState().clearPaymentRedirect();
@@ -548,17 +668,53 @@ export default function CartScreen() {
       if (e instanceof PaymentInitiateError) {
         // Kitchen has the order; don't leave items in cart or hide the failure
         clearCart();
-        showAlert(
-          errorMessage(
-            e,
-            "Your order was created, but payment could not be started. Open Orders and contact the restaurant if needed."
-          ),
-          "Payment issue"
-        );
-        router.push("/orders");
+        useOrdersFocusStore.getState().setFocusOrderId(e.orderId);
+        showConfirm({
+          title: "Order placed — payment pending",
+          message:
+            "Your order reached the kitchen, but the wallet payment didn’t start. Open the order to retry payment, or pay in-store / contact the restaurant.",
+          confirmLabel: "View order",
+          cancelLabel: "Later",
+          onConfirm: () => {
+            router.push("/orders");
+          },
+        });
         return;
       }
-      showAlert(errorMessage(e, "Could not place order"), "Order failed");
+      const msg = errorMessage(e, "Could not place order");
+      const looksOffline =
+        /network|offline|failed to fetch|timeout|internet/i.test(msg);
+      if (looksOffline) {
+        try {
+          await enqueueOfflineOrder({
+            items,
+            address: selectedAddress,
+            paymentMethod,
+            orderType,
+            specialInstructions: kitchenNotes.trim(),
+            tipAmount: tip,
+            voucherCode:
+              voucherDiscount > 0 && voucherCode.trim()
+                ? voucherCode.trim()
+                : undefined,
+            transferReference: isTransferMethod(paymentMethod)
+              ? transferReference.trim()
+              : undefined,
+            proofImageUri: isTransferMethod(paymentMethod)
+              ? proofImageUri
+              : null,
+          });
+          clearCart();
+          showAlert(
+            "Couldn’t reach the server — order saved offline and will retry when you’re back.",
+            "Queued"
+          );
+          return;
+        } catch {
+          /* fall through */
+        }
+      }
+      showAlert(msg, "Order failed");
     }
   };
 
@@ -566,7 +722,11 @@ export default function CartScreen() {
     return (
       <SafeAreaView style={styles.emptyContainer} edges={["top"]}>
         <ScreenTransition route="/cart">
-        <ScreenHeader title="Your Cart" subtitle="Add something delicious" />
+        <ScreenHeader
+          title="Your Cart"
+          subtitle="Add something delicious"
+          showBack
+        />
         <ScrollView
           contentContainerStyle={styles.emptyScroll}
           showsVerticalScrollIndicator={false}
@@ -608,6 +768,14 @@ export default function CartScreen() {
           <Text style={styles.billLabel}>Subtotal</Text>
           <Text style={styles.billValue}>Rs. {subtotal}</Text>
         </View>
+        {rewardPointsReserved > 0 ? (
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>Reward points</Text>
+            <Text style={styles.billValueFree}>
+              −{rewardPointsReserved} pts on place
+            </Text>
+          </View>
+        ) : null}
         <View style={styles.billRow}>
           <Text style={styles.billLabel}>
             {orderType === "pickup" ? "Pickup fee" : "Delivery fee"}
@@ -651,56 +819,89 @@ export default function CartScreen() {
 
   const renderOrderEditor = (compact = false) => (
     <View style={styles.itemsList}>
-      {items.map((item) => (
-        <View key={item.cart_id} style={styles.cartItemRow}>
-          <Pressable
-            style={styles.cartItemMain}
-            onPress={() => openEditCartItem(item)}
-          >
-            <Image
-              source={{
-                uri: resolveMenuImageUrl(item.menu_item, categories),
+      {items.map((item) => {
+        const isReward = item.loyalty_reward_id != null;
+        return (
+          <View key={item.cart_id} style={styles.cartItemRow}>
+            <Pressable
+              style={styles.cartItemMain}
+              onPress={() => {
+                if (!isReward) openEditCartItem(item);
               }}
-              style={[styles.cartItemImg, compact && styles.cartItemImgCompact]}
-            />
-            <View style={styles.cartItemInfo}>
-              <Text style={styles.cartItemName}>{item.menu_item.name}</Text>
-              {item.selected_modifiers.length > 0 && (
-                <Text style={styles.cartItemModifiers}>
-                  +{" "}
-                  {item.selected_modifiers
-                    .map((m) => m.modifier_name)
-                    .join(", ")}
+              disabled={isReward}
+            >
+              <Image
+                source={{
+                  uri: resolveMenuImageUrl(item.menu_item, categories),
+                }}
+                style={[
+                  styles.cartItemImg,
+                  compact && styles.cartItemImgCompact,
+                ]}
+              />
+              <View style={styles.cartItemInfo}>
+                <Text style={styles.cartItemName}>{item.menu_item.name}</Text>
+                {isReward ? (
+                  <Text style={styles.cartItemReward}>
+                    Reward · {item.loyalty_points_cost ?? 0} pts at checkout
+                  </Text>
+                ) : null}
+                {!isReward && item.selected_modifiers.length > 0 && (
+                  <Text style={styles.cartItemModifiers}>
+                    +{" "}
+                    {item.selected_modifiers
+                      .map((m) => m.modifier_name)
+                      .join(", ")}
+                  </Text>
+                )}
+                {!isReward && item.notes ? (
+                  <Text style={styles.cartItemNotes}>
+                    &quot;{item.notes}&quot;
+                  </Text>
+                ) : null}
+                {!isReward ? (
+                  <Text style={styles.cartItemEditHint}>
+                    Tap to edit options
+                  </Text>
+                ) : null}
+                <Text
+                  style={[
+                    styles.cartItemPrice,
+                    isReward && styles.cartItemPriceFree,
+                  ]}
+                >
+                  {isReward ? "Free" : `Rs. ${item.item_total}`}
                 </Text>
-              )}
-              {item.notes ? (
-                <Text style={styles.cartItemNotes}>&quot;{item.notes}&quot;</Text>
-              ) : null}
-              <Text style={styles.cartItemEditHint}>Tap to edit options</Text>
-              <Text style={styles.cartItemPrice}>Rs. {item.item_total}</Text>
-            </View>
-          </Pressable>
-          <View style={styles.qtyControl}>
-            <Pressable
-              style={styles.qtyBtn}
-              onPress={() => updateQuantity(item.cart_id, item.quantity - 1)}
-            >
-              {item.quantity === 1 ? (
-                <Trash2 size={13} color="#D9362B" />
+              </View>
+            </Pressable>
+            <View style={styles.qtyControl}>
+              <Pressable
+                style={styles.qtyBtn}
+                onPress={() => updateQuantity(item.cart_id, item.quantity - 1)}
+              >
+                {item.quantity === 1 || isReward ? (
+                  <Trash2 size={13} color="#D9362B" />
+                ) : (
+                  <Minus size={13} color="#3A2018" />
+                )}
+              </Pressable>
+              <Text style={styles.qtyNumber}>{item.quantity}</Text>
+              {!isReward ? (
+                <Pressable
+                  style={styles.qtyBtn}
+                  onPress={() =>
+                    updateQuantity(item.cart_id, item.quantity + 1)
+                  }
+                >
+                  <Plus size={13} color="#3A2018" />
+                </Pressable>
               ) : (
-                <Minus size={13} color="#3A2018" />
+                <View style={[styles.qtyBtn, { opacity: 0 }]} />
               )}
-            </Pressable>
-            <Text style={styles.qtyNumber}>{item.quantity}</Text>
-            <Pressable
-              style={styles.qtyBtn}
-              onPress={() => updateQuantity(item.cart_id, item.quantity + 1)}
-            >
-              <Plus size={13} color="#3A2018" />
-            </Pressable>
+            </View>
           </View>
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 
@@ -718,6 +919,7 @@ export default function CartScreen() {
                 : "Review"
         }
         subtitle={`Step ${stepIndex + 1} of ${STEPS.length}`}
+        showBack
         left={
           step !== "cart" ? (
             <Pressable style={styles.backBtn} onPress={goBack} hitSlop={8}>
@@ -1005,7 +1207,8 @@ export default function CartScreen() {
                   <Text style={styles.cardTitle}>Pickup at lounge</Text>
                 </View>
                 <Text style={styles.addressDetail}>
-                  {restaurant?.address || "Pickup address coming soon"}
+                  {restaurant?.address?.trim() ||
+                    "Pickup at the counter — ask staff when you arrive"}
                 </Text>
                 <Text style={styles.deliveryEstimate}>
                   Ready in ~{Math.max(15, Math.round(etaMins * 0.6))} minutes
@@ -1300,6 +1503,19 @@ export default function CartScreen() {
                   </Text>
                 </Pressable>
               </View>
+              <View style={[styles.summaryRow, { marginTop: 10 }]}>
+                <Text style={styles.billLabel}>Phone</Text>
+                <Pressable onPress={() => openPhoneGate(false)}>
+                  <Text
+                    style={[
+                      styles.summaryValueLink,
+                      !hasAccountPhone && styles.summaryValueWarn,
+                    ]}
+                  >
+                    {hasAccountPhone ? accountPhone : "Add phone"} · Edit
+                  </Text>
+                </Pressable>
+              </View>
             </View>
 
             {renderBillBreakdown()}
@@ -1411,6 +1627,65 @@ export default function CartScreen() {
         initialNotes={editInitial?.notes}
         submitLabel={editingCartId ? "Update item" : undefined}
       />
+
+      <Modal visible={phoneModal} transparent animationType="fade">
+        <View style={styles.phoneModalOverlay}>
+          <View style={styles.phoneModalCard}>
+            <View style={styles.phoneModalHeader}>
+              <Text style={styles.phoneModalTitle}>Phone required</Text>
+              <Pressable
+                onPress={() => {
+                  if (phoneBusy) return;
+                  setPhoneModal(false);
+                  setPlaceAfterPhone(false);
+                }}
+                accessibilityLabel="Close"
+              >
+                <X size={20} color="#3A2018" />
+              </Pressable>
+            </View>
+            <Text style={styles.phoneModalCopy}>
+              We need a mobile number on your account before placing the order —
+              for delivery and kitchen updates.
+            </Text>
+            <TextInput
+              style={[
+                styles.phoneInput,
+                phoneError ? styles.phoneInputError : null,
+              ]}
+              placeholder="03#########"
+              placeholderTextColor="#806D63"
+              keyboardType="phone-pad"
+              value={phoneDraft}
+              onChangeText={(t) => {
+                setPhoneDraft(normalizePkMobile(t));
+                setPhoneError("");
+              }}
+              editable={!phoneBusy}
+              maxLength={11}
+              autoComplete="tel"
+            />
+            {phoneError ? (
+              <Text style={styles.phoneFieldError}>{phoneError}</Text>
+            ) : null}
+            <Pressable
+              style={[styles.phoneSaveBtn, phoneBusy && { opacity: 0.6 }]}
+              disabled={phoneBusy}
+              onPress={() => {
+                void handleSaveCheckoutPhone();
+              }}
+            >
+              {phoneBusy ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.phoneSaveText}>
+                  {placeAfterPhone ? "Save & place order" : "Save & continue"}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
       </ScreenTransition>
     </SafeAreaView>
   );
@@ -1630,6 +1905,12 @@ const styles = StyleSheet.create({
   cartItemInfo: { flex: 1 },
   cartItemName: { fontSize: 13, fontWeight: "800", color: "#2B1A15" },
   cartItemModifiers: { fontSize: 10, color: "#806D63", marginTop: 2 },
+  cartItemReward: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#8A5A28",
+    marginTop: 2,
+  },
   cartItemNotes: {
     fontSize: 10,
     color: "#D9A51C",
@@ -1647,6 +1928,9 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#3A2018",
     marginTop: 3,
+  },
+  cartItemPriceFree: {
+    color: "#4D8A35",
   },
   qtyControl: {
     flexDirection: "row",
@@ -1810,6 +2094,68 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   summaryValueLink: { fontSize: 12, fontWeight: "700", color: "#D9A51C" },
+  summaryValueWarn: { color: "#D9362B" },
+  phoneModalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(43, 26, 21, 0.45)",
+    justifyContent: "center",
+    padding: 20,
+  },
+  phoneModalCard: {
+    backgroundColor: "#FFFCF7",
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    padding: 16,
+    gap: 10,
+  },
+  phoneModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  phoneModalTitle: {
+    fontSize: 16,
+    fontWeight: "900",
+    color: "#2B1A15",
+  },
+  phoneModalCopy: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: "#806D63",
+  },
+  phoneInput: {
+    backgroundColor: "#F5EDE4",
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    color: "#2B1A15",
+    fontSize: 15,
+    fontWeight: "700",
+    letterSpacing: 0.5,
+  },
+  phoneInputError: {
+    borderWidth: 1,
+    borderColor: "#D9362B",
+  },
+  phoneFieldError: {
+    color: "#D9362B",
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: -4,
+  },
+  phoneSaveBtn: {
+    backgroundColor: "#3A2018",
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: 2,
+  },
+  phoneSaveText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "800",
+  },
   billCard: {
     backgroundColor: "#FFFFFF",
     borderRadius: 22,

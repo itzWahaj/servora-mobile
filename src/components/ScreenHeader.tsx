@@ -2,10 +2,18 @@ import React from "react";
 import {
   View,
   Text,
+  Pressable,
   StyleSheet,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { useRouter, type Href } from "expo-router";
+import { ChevronLeft } from "lucide-react-native";
+import {
+  isHomePath,
+  useNavHistoryStore,
+} from "@/stores/useNavHistoryStore";
+
 type ScreenHeaderProps = {
   title?: string;
   subtitle?: string;
@@ -14,6 +22,12 @@ type ScreenHeaderProps = {
   /** Custom title block — replaces title/subtitle when provided */
   children?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
+  /** Show the rewards-style chevron back control on the left. */
+  showBack?: boolean;
+  /** Override back press. Defaults to history / router.back / fallback. */
+  onBack?: () => void;
+  /** Where to go when there is no history (default home). */
+  backFallbackHref?: Href;
 };
 
 /**
@@ -26,11 +40,54 @@ export function ScreenHeader({
   right,
   children,
   style,
+  showBack = false,
+  onBack,
+  backFallbackHref = "/",
 }: ScreenHeaderProps) {
+  const router = useRouter();
+
+  const handleBack = () => {
+    if (onBack) {
+      onBack();
+      return;
+    }
+    const previous = useNavHistoryStore.getState().popToPrevious();
+    if (previous != null && !isHomePath(previous)) {
+      router.navigate(previous as Href);
+      return;
+    }
+    if (previous != null) {
+      router.navigate("/" as Href);
+      return;
+    }
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.replace(backFallbackHref);
+  };
+
+  const leftNode =
+    left !== undefined
+      ? left
+      : showBack
+        ? (
+            <Pressable
+              style={styles.backBtn}
+              onPress={handleBack}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+            >
+              <ChevronLeft size={22} color="#3A2018" />
+            </Pressable>
+          )
+        : null;
+
   return (
     <View style={[styles.wrap, style]}>
       <View style={styles.row}>
-        {left ? <View style={styles.left}>{left}</View> : null}
+        {leftNode ? <View style={styles.left}>{leftNode}</View> : null}
 
         <View style={styles.copy}>
           {children ? (
@@ -76,6 +133,14 @@ const styles = StyleSheet.create({
   },
   left: {
     flexShrink: 0,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: "#F5EDE4",
+    alignItems: "center",
+    justifyContent: "center",
   },
   copy: {
     flex: 1,

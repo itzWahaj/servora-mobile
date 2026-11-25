@@ -7,6 +7,8 @@ import {
   StyleSheet,
   RefreshControl,
   Share,
+  Linking,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -23,6 +25,7 @@ import {
   ExternalLink,
 } from "lucide-react-native";
 import { useOrderStore } from "@/stores/useOrderStore";
+import { useOrdersFocusStore } from "@/stores/useOrdersFocusStore";
 import { useEtaCountdown } from "@/hooks/useEtaCountdown";
 import { useOrderLiveSync } from "@/hooks/useOrderLiveSync";
 import { errorMessage, showAlert } from "@/stores/useAlertStore";
@@ -33,11 +36,18 @@ import { ScreenHeader } from "@/components/ScreenHeader";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { TENANT } from "@/constants/tenant";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
-import { OrderStatus, CustomerOrder } from "@/types";
+import { initiatePaymentForOrder } from "@/lib/api";
+import { OrderStatus, CustomerOrder, PaymentMethod } from "@/types";
 import {
   paymentMethodLabel,
   paymentStatusLabel,
 } from "@/lib/orderPaymentLabels";
+
+function needsPaymentRetry(order: CustomerOrder): boolean {
+  if (order.payment_method === "cod") return false;
+  const status = order.payment_status;
+  return status == null || status === "pending" || status === "failed";
+}
 
 function liveLabel(
   status: "offline" | "connecting" | "live" | "polling"
@@ -106,11 +116,53 @@ function RateOrderRow({ order }: { order: CustomerOrder }) {
 function ActiveOrderCard({
   order,
   feedStatus,
+  highlighted,
 }: {
   order: CustomerOrder;
   feedStatus: "offline" | "connecting" | "live" | "polling";
+  highlighted?: boolean;
 }) {
   const eta = useEtaCountdown(order);
+  const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
+  const [payBusy, setPayBusy] = React.useState(false);
+
+  const retryPayment = async () => {
+    setPayBusy(true);
+    try {
+      const { redirectUrl } = await initiatePaymentForOrder({
+        orderId: order.id,
+        paymentMethod: order.payment_method as PaymentMethod,
+      });
+      await fetchMyOrders({ force: true });
+      if (redirectUrl) {
+        const opened = await Linking.openURL(redirectUrl).then(
+          () => true,
+          () => false
+        );
+        if (!opened) {
+          showAlert(
+            "Open your JazzCash/EasyPaisa app to finish payment if prompted.",
+            "Complete payment"
+          );
+        }
+      } else {
+        showAlert(
+          "Payment was re-started. If your wallet app doesn’t open, pay in-store or contact the restaurant.",
+          "Payment"
+        );
+      }
+    } catch (e) {
+      showAlert(
+        errorMessage(
+          e,
+          "Couldn’t restart payment. Open your wallet app or ask the restaurant."
+        ),
+        "Payment"
+      );
+    } finally {
+      setPayBusy(false);
+    }
+  };
 
   const steps: {
     status: OrderStatus;
@@ -190,7 +242,12 @@ function ActiveOrderCard({
   };
 
   return (
-    <View style={styles.activeOrderCard}>
+    <View
+      style={[
+        styles.activeOrderCard,
+        highlighted && styles.activeOrderCardFocused,
+      ]}
+    >
       <View style={styles.activeHeader}>
         <View>
           <View style={styles.activeBadgeRow}>
@@ -342,6 +399,22 @@ function ActiveOrderCard({
         })()}
       </View>
 
+      {needsPaymentRetry(order) ? (
+        <Pressable
+          style={[styles.retryPayBtn, payBusy && { opacity: 0.7 }]}
+          disabled={payBusy}
+          onPress={() => {
+            void retryPayment();
+          }}
+        >
+          {payBusy ? (
+            <ActivityIndicator color="#3A2018" />
+          ) : (
+            <Text style={styles.retryPayText}>Retry payment</Text>
+          )}
+        </Pressable>
+      ) : null}
+
       {order.rider?.name ? (
         <View style={styles.riderBlock}>
           <Text style={styles.riderTitle}>Rider</Text>
@@ -390,8 +463,25 @@ export default function OrdersScreen() {
   const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
   const reorderToCart = useOrderStore((s) => s.reorderToCart);
   const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
+  const focusOrderId = useOrdersFocusStore((s) => s.focusOrderId);
+  const consumeFocusOrderId = useOrdersFocusStore((s) => s.consumeFocusOrderId);
+  const scrollRef = React.useRef<ScrollView>(null);
+  const [highlightId, setHighlightId] = React.useState<number | null>(null);
 
   useOrderLiveSync();
+
+  React.useEffect(() => {
+    const id = consumeFocusOrderId();
+    if (id == null) return;
+    setHighlightId(id);
+    void fetchMyOrders({ force: true }).finally(() => {
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+      });
+    });
+    const t = setTimeout(() => setHighlightId(null), 8000);
+    return () => clearTimeout(t);
+  }, [focusOrderId, consumeFocusOrderId, fetchMyOrders]);
 
   const onPullRefresh = React.useCallback(async () => {
     await Promise.all([
@@ -429,6 +519,7 @@ export default function OrdersScreen() {
       <ScreenHeader
         title="Orders"
         subtitle="Live kitchen updates"
+        showBack
         right={
           <View style={styles.liveChip}>
             <View
@@ -446,6 +537,7 @@ export default function OrdersScreen() {
       />
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -456,11 +548,19 @@ export default function OrdersScreen() {
         ) : (
           <>
         {liveActive.length > 0 ? (
-          liveActive.map((order) => (
+          [...liveActive]
+            .sort((a, b) => {
+              if (highlightId == null) return 0;
+              if (a.id === highlightId) return -1;
+              if (b.id === highlightId) return 1;
+              return 0;
+            })
+            .map((order) => (
             <ActiveOrderCard
               key={order.id}
               order={order}
               feedStatus={liveStatus}
+              highlighted={order.id === highlightId}
             />
           ))
         ) : (
@@ -585,6 +685,25 @@ const styles = StyleSheet.create({
   pulsingDotBusy: { backgroundColor: "#D9A51C" },
   scroll: { flex: 1 },
   scrollContent: { padding: 16, paddingBottom: 100, gap: 16 },
+  activeOrderCardFocused: {
+    borderColor: "#D9A51C",
+    borderWidth: 2,
+  },
+  retryPayBtn: {
+    marginTop: 10,
+    alignSelf: "flex-start",
+    backgroundColor: "#FFF4DE",
+    borderWidth: 1,
+    borderColor: "#F0E0B8",
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  retryPayText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
   activeOrderCard: {
     backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",

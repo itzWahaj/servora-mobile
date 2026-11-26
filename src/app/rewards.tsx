@@ -608,7 +608,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(43, 26, 21, 0.35)",
   },
   sheetBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   sheet: {
     backgroundColor: "#FFFCF7",

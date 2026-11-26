@@ -545,7 +545,7 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: "#FFFCF7" },
   flex: { flex: 1 },
   backdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     overflow: "hidden",
   },
   blobTop: {

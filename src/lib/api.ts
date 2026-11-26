@@ -1244,7 +1244,7 @@ export async function placeWaiterOrder(input: {
 
 export async function fetchMyWaiterOrders(): Promise<CustomerOrder[]> {
   const data = await apiFetch<unknown>("/api/orders/waiter/", {}, true);
-  return unwrapList<ApiOrder>(data).map(mapOrder);
+  return unwrapList<ApiOrder>(data).map((raw) => mapOrder(raw));
 }
 
 export async function updateWaiterPayment(

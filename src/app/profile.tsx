@@ -1131,7 +1131,7 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   phoneSheetBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "rgba(43, 26, 21, 0.45)",
   },
   phoneSheetCard: {

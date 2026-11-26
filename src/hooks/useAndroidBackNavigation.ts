@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { BackHandler, Platform } from "react-native";
-import { usePathname, useRouter } from "expo-router";
+import { usePathname, useRouter, type Href } from "expo-router";
 import { TENANT } from "@/constants/tenant";
 import { showConfirm, useAlertStore } from "@/stores/useAlertStore";
 import {
@@ -56,7 +56,7 @@ export function useAndroidBackNavigation(options: Options = {}) {
 
       const previous = useNavHistoryStore.getState().popToPrevious();
       if (previous != null) {
-        router.navigate(previous);
+        router.navigate(previous as Href);
         return true;
       }
 

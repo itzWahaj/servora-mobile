@@ -207,10 +207,13 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
     set({ isPlacing: true, error: null });
     try {
+      const fulfillmentType =
+        orderType === "pickup" ? ("pickup" as const) : ("delivery" as const);
       const { order, paymentRedirectUrl } = await createOrder({
         restaurantId: restaurant.id, // createOrder uses baked TENANT id
-        deliveryAddressId: orderType === "delivery" ? address!.id : null,
-        orderType,
+        deliveryAddressId:
+          fulfillmentType === "delivery" ? address!.id : null,
+        orderType: fulfillmentType,
         specialInstructions,
         tipAmount: tipAmount || 0,
         voucherCode,

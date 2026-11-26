@@ -73,14 +73,9 @@ export function PhoneEditModal({
   const [otpFocusIndex, setOtpFocusIndex] = useState(0);
   const [keyboardPad, setKeyboardPad] = useState(0);
 
-  const otpCellRefs = useRef<Array<TextInput | null>>([
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-  ]);
+  const otpCellRefs = useRef<Array<React.ComponentRef<typeof TextInput> | null>>(
+    [null, null, null, null, null, null]
+  );
   const otpSubmittingRef = useRef(false);
 
   const resetLocal = useCallback(() => {
@@ -492,7 +487,7 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   backdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "rgba(43, 26, 21, 0.4)",
   },
   card: {

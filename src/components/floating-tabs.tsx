@@ -787,11 +787,11 @@ const styles = StyleSheet.create({
     display: 'none',
   },
   host: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 50,
   },
   backdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(12, 6, 4, 0.58)',
     zIndex: 1,
   },
@@ -828,7 +828,7 @@ const styles = StyleSheet.create({
     elevation: 16,
   },
   dialBezelOuter: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     borderRadius: DIAL_R,
     borderWidth: 4,
     borderColor: 'rgba(232, 196, 96, 0.85)',
@@ -924,7 +924,7 @@ const styles = StyleSheet.create({
     zIndex: 6,
   },
   podSlot: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     overflow: 'visible',
   },
   podHalo: {

@@ -236,7 +236,7 @@ export function HomeSearchButton({ onPress }: { onPress: () => void }) {
 
 const styles = StyleSheet.create({
   backdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(43, 26, 21, 0.28)',
     zIndex: 80,
   },

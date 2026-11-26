@@ -9,9 +9,13 @@ import {
 } from "react-native";
 import Animated, {
   Easing,
-  runOnJS,
+  FadeInDown,
+  FadeInRight,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
+  withDelay,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { Phone, X } from "lucide-react-native";
@@ -48,6 +52,9 @@ type CallRestaurantModalProps = {
   onClose: () => void;
 };
 
+const OPEN_MS = 380;
+const CLOSE_MS = 240;
+
 export function CallRestaurantModal({
   visible,
   numbers,
@@ -56,38 +63,66 @@ export function CallRestaurantModal({
 }: CallRestaurantModalProps) {
   const insets = useSafeAreaInsets();
   const [mounted, setMounted] = useState(visible);
+  const [contentKey, setContentKey] = useState(0);
   const progress = useSharedValue(0);
+  const iconPop = useSharedValue(0);
 
   useEffect(() => {
     if (visible) {
       setMounted(true);
+      setContentKey((k) => k + 1);
+      progress.value = 0;
+      iconPop.value = 0;
       progress.value = withTiming(1, {
-        duration: 280,
+        duration: OPEN_MS,
         easing: Easing.out(Easing.cubic),
       });
+      iconPop.value = withDelay(
+        90,
+        withSpring(1, { damping: 12, stiffness: 220 })
+      );
       return;
     }
-    progress.value = withTiming(
-      0,
-      { duration: 200, easing: Easing.in(Easing.cubic) },
-      (finished) => {
-        if (finished) runOnJS(setMounted)(false);
-      }
-    );
-  }, [progress, visible]);
+    progress.value = withTiming(0, {
+      duration: CLOSE_MS,
+      easing: Easing.in(Easing.cubic),
+    });
+    iconPop.value = withTiming(0, { duration: CLOSE_MS * 0.7 });
+    const t = setTimeout(() => setMounted(false), CLOSE_MS + 20);
+    return () => clearTimeout(t);
+  }, [progress, iconPop, visible]);
 
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: progress.value,
+    opacity: interpolate(progress.value, [0, 1], [0, 1]),
   }));
 
-  const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: (1 - progress.value) * 28 }],
-    opacity: 0.4 + progress.value * 0.6,
+  const sheetStyle = useAnimatedStyle(() => {
+    const p = progress.value;
+    return {
+      opacity: interpolate(p, [0, 0.35, 1], [0, 1, 1]),
+      transform: [
+        { translateY: interpolate(p, [0, 1], [72, 0]) },
+        { scale: interpolate(p, [0, 1], [0.96, 1]) },
+      ],
+    };
+  });
+
+  const iconStyle = useAnimatedStyle(() => ({
+    transform: [
+      { scale: interpolate(iconPop.value, [0, 1], [0.6, 1]) },
+      { rotate: `${interpolate(iconPop.value, [0, 1], [-12, 0])}deg` },
+    ],
+    opacity: interpolate(iconPop.value, [0, 1], [0, 1]),
   }));
 
   if (!mounted) return null;
 
   const title = restaurantName?.trim() || TENANT.displayName;
+
+  const requestClose = () => {
+    // Animate out, then unmount via effect when visible flips.
+    onClose();
+  };
 
   return (
     <Modal
@@ -95,11 +130,14 @@ export function CallRestaurantModal({
       visible={mounted}
       animationType="none"
       statusBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={requestClose}
     >
       <View style={styles.root}>
         <Animated.View style={[styles.backdrop, backdropStyle]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={requestClose}
+          />
         </Animated.View>
 
         <Animated.View
@@ -109,20 +147,28 @@ export function CallRestaurantModal({
             { paddingBottom: Math.max(insets.bottom, 18) },
           ]}
         >
-          <View style={styles.handle} />
+          <Animated.View
+            key={`handle-${contentKey}`}
+            entering={FadeInDown.delay(40).duration(240)}
+            style={styles.handle}
+          />
 
           <View style={styles.headerRow}>
-            <View style={styles.headerIcon}>
+            <Animated.View style={[styles.headerIcon, iconStyle]}>
               <Phone size={18} color="#2B1A15" strokeWidth={2.4} />
-            </View>
-            <View style={styles.headerText}>
+            </Animated.View>
+            <Animated.View
+              key={`hdr-${contentKey}`}
+              entering={FadeInRight.delay(70).duration(280)}
+              style={styles.headerText}
+            >
               <Text style={styles.title}>Call restaurant</Text>
               <Text style={styles.subtitle} numberOfLines={1}>
                 {title}
               </Text>
-            </View>
+            </Animated.View>
             <Pressable
-              onPress={onClose}
+              onPress={requestClose}
               hitSlop={12}
               style={styles.closeBtn}
               accessibilityLabel="Close"
@@ -131,46 +177,64 @@ export function CallRestaurantModal({
             </Pressable>
           </View>
 
-          <Text style={styles.hint}>Choose a number to dial</Text>
+          <Animated.Text
+            key={`hint-${contentKey}`}
+            entering={FadeInDown.delay(100).duration(260)}
+            style={styles.hint}
+          >
+            Choose a number to dial
+          </Animated.Text>
 
           <View style={styles.list}>
             {numbers.map((number, i) => (
-              <Pressable
-                key={`${number}-${i}`}
-                style={({ pressed }) => [
-                  styles.row,
-                  pressed && styles.rowPressed,
-                ]}
-                onPress={() => {
-                  dialNumber(number);
-                  onClose();
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={`Call ${number}`}
+              <Animated.View
+                key={`${contentKey}-${number}-${i}`}
+                entering={FadeInDown.delay(130 + i * 55)
+                  .duration(300)
+                  .springify()
+                  .damping(16)}
               >
-                <View style={styles.rowIcon}>
-                  <Phone size={16} color="#D9A51C" strokeWidth={2.3} />
-                </View>
-                <View style={styles.rowBody}>
-                  <Text style={styles.rowLabel}>
-                    {i === 0 ? "Primary" : `Line ${i + 1}`}
-                  </Text>
-                  <Text style={styles.rowNumber}>{number}</Text>
-                </View>
-                <Text style={styles.rowAction}>Call</Text>
-              </Pressable>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.row,
+                    pressed && styles.rowPressed,
+                  ]}
+                  onPress={() => {
+                    dialNumber(number);
+                    requestClose();
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Call ${number}`}
+                >
+                  <View style={styles.rowIcon}>
+                    <Phone size={16} color="#D9A51C" strokeWidth={2.3} />
+                  </View>
+                  <View style={styles.rowBody}>
+                    <Text style={styles.rowLabel}>
+                      {i === 0 ? "Primary" : `Line ${i + 1}`}
+                    </Text>
+                    <Text style={styles.rowNumber}>{number}</Text>
+                  </View>
+                  <Text style={styles.rowAction}>Call</Text>
+                </Pressable>
+              </Animated.View>
             ))}
           </View>
 
-          <Pressable
-            onPress={onClose}
-            style={({ pressed }) => [
-              styles.cancel,
-              pressed && styles.cancelPressed,
-            ]}
+          <Animated.View
+            key={`cancel-${contentKey}`}
+            entering={FadeInDown.delay(160 + numbers.length * 45).duration(260)}
           >
-            <Text style={styles.cancelText}>Cancel</Text>
-          </Pressable>
+            <Pressable
+              onPress={requestClose}
+              style={({ pressed }) => [
+                styles.cancel,
+                pressed && styles.cancelPressed,
+              ]}
+            >
+              <Text style={styles.cancelText}>Cancel</Text>
+            </Pressable>
+          </Animated.View>
         </Animated.View>
       </View>
     </Modal>

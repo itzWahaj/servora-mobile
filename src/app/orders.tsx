@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -9,7 +9,19 @@ import {
   Share,
   Linking,
   ActivityIndicator,
+  LayoutAnimation,
+  Platform,
+  UIManager,
 } from "react-native";
+import Animated, {
+  Easing,
+  FadeInDown,
+  FadeInRight,
+  LinearTransition,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
@@ -23,6 +35,8 @@ import {
   Star,
   MapPin,
   ExternalLink,
+  ChevronDown,
+  Phone,
 } from "lucide-react-native";
 import { useOrderStore } from "@/stores/useOrderStore";
 import { useOrdersFocusStore } from "@/stores/useOrdersFocusStore";
@@ -42,6 +56,15 @@ import {
   paymentMethodLabel,
   paymentStatusLabel,
 } from "@/lib/orderPaymentLabels";
+
+if (
+  Platform.OS === "android" &&
+  UIManager.setLayoutAnimationEnabledExperimental
+) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 function needsPaymentRetry(order: CustomerOrder): boolean {
   if (order.payment_method === "cod") return false;
@@ -64,9 +87,79 @@ function liveLabel(
   }
 }
 
+function statusCopy(order: CustomerOrder): { title: string; hint: string } {
+  switch (order.status) {
+    case "pending":
+      return {
+        title: "Order received",
+        hint: "Sent to the kitchen",
+      };
+    case "confirmed":
+      return {
+        title: "Confirmed",
+        hint: "Kitchen has your order",
+      };
+    case "preparing":
+      return {
+        title: "Preparing your meal",
+        hint: "Fresh dishes coming together",
+      };
+    case "ready":
+      return {
+        title: order.order_type === "pickup" ? "Ready for pickup" : "Packed",
+        hint:
+          order.order_type === "pickup"
+            ? "Collect at the counter"
+            : "Waiting for the rider",
+      };
+    case "out_for_delivery":
+      return {
+        title: "On the way",
+        hint: "Rider heading to you",
+      };
+    case "delivered":
+      return {
+        title: order.order_type === "pickup" ? "Picked up" : "Delivered",
+        hint: "Enjoy your feast",
+      };
+    case "cancelled":
+      return { title: "Cancelled", hint: "This order was cancelled" };
+    default:
+      return { title: "Updating…", hint: "Hang tight" };
+  }
+}
+
+const PIPELINE: {
+  status: OrderStatus;
+  icon: typeof Clock;
+}[] = [
+  { status: "pending", icon: Clock },
+  { status: "confirmed", icon: CheckCircle2 },
+  { status: "preparing", icon: ChefHat },
+  { status: "ready", icon: PackageCheck },
+  { status: "out_for_delivery", icon: Truck },
+  { status: "delivered", icon: CheckCircle2 },
+];
+
+function stepIndex(status: OrderStatus): number {
+  const i = PIPELINE.findIndex((s) => s.status === status);
+  return i >= 0 ? i : 0;
+}
+
+function formatPlacedAt(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 function RateOrderRow({ order }: { order: CustomerOrder }) {
   const rateOrder = useOrderStore((s) => s.rateOrder);
-  const [busy, setBusy] = React.useState(false);
+  const [busy, setBusy] = useState(false);
 
   if (order.status !== "delivered") return null;
   if (order.rating?.score) {
@@ -87,12 +180,13 @@ function RateOrderRow({ order }: { order: CustomerOrder }) {
 
   return (
     <View style={styles.rateRow}>
-      <Text style={styles.rateLabel}>Rate this order</Text>
+      <Text style={styles.rateLabel}>How was it?</Text>
       <View style={styles.rateStars}>
         {[1, 2, 3, 4, 5].map((score) => (
           <Pressable
             key={score}
             disabled={busy}
+            hitSlop={4}
             onPress={() => {
               setBusy(true);
               void rateOrder(order.id, score)
@@ -105,10 +199,63 @@ function RateOrderRow({ order }: { order: CustomerOrder }) {
                 .finally(() => setBusy(false));
             }}
           >
-            <Star size={20} color="#D9A51C" fill="transparent" />
+            <Star size={22} color="#D9A51C" fill="transparent" />
           </Pressable>
         ))}
       </View>
+    </View>
+  );
+}
+
+function ExpandSection({
+  title,
+  meta,
+  children,
+  defaultOpen = false,
+}: {
+  title: string;
+  meta?: string;
+  children: React.ReactNode;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const chevron = useSharedValue(defaultOpen ? 1 : 0);
+
+  const toggle = () => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    const next = !open;
+    setOpen(next);
+    chevron.value = withTiming(next ? 1 : 0, {
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+    });
+  };
+
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${chevron.value * 180}deg` }],
+  }));
+
+  return (
+    <View style={styles.section}>
+      <Pressable
+        style={styles.sectionHeader}
+        onPress={toggle}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+      >
+        <View style={styles.sectionHeaderCopy}>
+          <Text style={styles.sectionTitle}>{title}</Text>
+          {meta ? (
+            <Text style={styles.sectionMeta} numberOfLines={1}>
+              {meta}
+            </Text>
+          ) : null}
+        </View>
+        <Animated.View style={chevronStyle}>
+          <ChevronDown size={16} color="#806D63" />
+        </Animated.View>
+      </Pressable>
+      {open ? <View style={styles.sectionBody}>{children}</View> : null}
     </View>
   );
 }
@@ -117,14 +264,50 @@ function ActiveOrderCard({
   order,
   feedStatus,
   highlighted,
+  index,
 }: {
   order: CustomerOrder;
   feedStatus: "offline" | "connecting" | "live" | "polling";
   highlighted?: boolean;
+  index: number;
 }) {
   const eta = useEtaCountdown(order);
   const fetchMyOrders = useOrderStore((s) => s.fetchMyOrders);
-  const [payBusy, setPayBusy] = React.useState(false);
+  const [payBusy, setPayBusy] = useState(false);
+  const copy = statusCopy(order);
+  const visiblePipeline =
+    order.order_type === "pickup"
+      ? PIPELINE.filter((s) => s.status !== "out_for_delivery")
+      : PIPELINE;
+  const currentIdx = Math.max(
+    0,
+    visiblePipeline.findIndex((s) => s.status === order.status)
+  );
+  // If status was filtered out (shouldn't), fall back to last completed-ish.
+  const safeIdx =
+    currentIdx >= 0
+      ? currentIdx
+      : Math.min(
+          visiblePipeline.length - 1,
+          stepIndex(order.status)
+        );
+  const progress = useSharedValue(
+    safeIdx / Math.max(1, visiblePipeline.length - 1)
+  );
+
+  useEffect(() => {
+    progress.value = withTiming(
+      safeIdx / Math.max(1, visiblePipeline.length - 1),
+      { duration: 480, easing: Easing.out(Easing.cubic) }
+    );
+  }, [safeIdx, visiblePipeline.length, progress]);
+
+  const progressStyle = useAnimatedStyle(() => ({
+    width: `${progress.value * 100}%`,
+  }));
+
+  const restaurantName =
+    useRestaurantStore.getState().restaurant?.name || TENANT.displayName;
 
   const retryPayment = async () => {
     setPayBusy(true);
@@ -164,239 +347,204 @@ function ActiveOrderCard({
     }
   };
 
-  const steps: {
-    status: OrderStatus;
-    title: string;
-    desc: string;
-    icon: typeof Clock;
-  }[] = [
-    {
-      status: "pending",
-      title: "Order Received",
-      desc: "Sent to the lounge kitchen",
-      icon: Clock,
-    },
-    {
-      status: "confirmed",
-      title: "Order Confirmed",
-      desc: "Chef acknowledged your order",
-      icon: CheckCircle2,
-    },
-    {
-      status: "preparing",
-      title: "Preparing Your Meal",
-      desc: "Fresh dishes coming together",
-      icon: ChefHat,
-    },
-    {
-      status: "ready",
-      title: "Ready & Packed",
-      desc:
-        order.order_type === "pickup"
-          ? "Ready for counter pickup"
-          : "Packaged hot for delivery",
-      icon: PackageCheck,
-    },
-    {
-      status: "out_for_delivery",
-      title: "Courier on the Way",
-      desc: "Rider navigating to your address",
-      icon: Truck,
-    },
-    {
-      status: "delivered",
-      title: order.order_type === "pickup" ? "Picked up" : "Delivered",
-      desc: "Enjoy your feast!",
-      icon: CheckCircle2,
-    },
-  ];
-
-  const getStepIndex = (status: OrderStatus) => {
-    switch (status) {
-      case "pending":
-        return 0;
-      case "confirmed":
-        return 1;
-      case "preparing":
-        return 2;
-      case "ready":
-        return 3;
-      case "out_for_delivery":
-        return 4;
-      case "delivered":
-        return 5;
-      default:
-        return 0;
-    }
-  };
-
-  const currentStepIdx = getStepIndex(order.status);
-
-  const restaurantName =
-    useRestaurantStore.getState().restaurant?.name || TENANT.displayName;
-
   const shareOrder = () => {
     void Share.share({
       message: `Tracking my ${restaurantName} order ${order.order_number} — status: ${order.status.replace(/_/g, " ")}. ETA ${eta.label}.`,
     });
   };
 
+  const itemCount = order.items.reduce((s, i) => s + i.quantity, 0);
+  const pay = paymentStatusLabel(order.payment_status);
+
   return (
-    <View
+    <Animated.View
+      entering={FadeInDown.delay(Math.min(index * 70, 280))
+        .duration(360)
+        .easing(Easing.out(Easing.cubic))}
+      layout={LinearTransition.springify().damping(18)}
       style={[
-        styles.activeOrderCard,
-        highlighted && styles.activeOrderCardFocused,
+        styles.liveCard,
+        highlighted && styles.liveCardFocused,
       ]}
     >
-      <View style={styles.activeHeader}>
-        <View>
-          <View style={styles.activeBadgeRow}>
+      {/* Status hero */}
+      <View style={styles.liveHero}>
+        <View style={styles.liveHeroTop}>
+          <View style={styles.liveBadgeRow}>
             <View
               style={[
                 styles.pulsingDot,
                 feedStatus === "live" && styles.pulsingDotLive,
                 feedStatus === "offline" && styles.pulsingDotOffline,
+                (feedStatus === "connecting" || feedStatus === "polling") &&
+                  styles.pulsingDotBusy,
               ]}
             />
-            <Text style={styles.activeBadgeText}>
-              {liveLabel(feedStatus).toUpperCase()} ·{" "}
-              {order.order_type === "pickup" ? "PICKUP" : "DELIVERY"}
+            <Text style={styles.liveBadgeText}>
+              {liveLabel(feedStatus)} ·{" "}
+              {order.order_type === "pickup" ? "Pickup" : "Delivery"}
             </Text>
           </View>
-          <Text style={styles.orderNumberText}>{order.order_number}</Text>
-        </View>
-
-        <View style={styles.etaContainer}>
-          <Text style={styles.etaLabel}>
-            {eta.done ? "Status" : "Countdown"}
-          </Text>
-          <Text style={styles.etaTime}>{eta.label}</Text>
-          <Pressable style={styles.shareBtn} onPress={shareOrder}>
-            <Share2 size={12} color="#3A2018" />
+          <Pressable
+            style={styles.shareBtn}
+            onPress={shareOrder}
+            accessibilityLabel="Share order status"
+          >
+            <Share2 size={14} color="#3A2018" />
           </Pressable>
         </View>
+
+        <Text style={styles.liveStatusTitle}>{copy.title}</Text>
+        <Text style={styles.liveStatusHint}>{copy.hint}</Text>
+
+        <View style={styles.liveMetaRow}>
+          <Text style={styles.orderNumberText}>{order.order_number}</Text>
+          <View style={styles.etaPill}>
+            <Text style={styles.etaPillLabel}>
+              {eta.done ? "Status" : "ETA"}
+            </Text>
+            <Text style={styles.etaPillValue}>{eta.label}</Text>
+          </View>
+        </View>
       </View>
 
-      <View style={styles.progressTrack}>
-        <View
-          style={[
-            styles.progressFill,
-            { width: `${(currentStepIdx / (steps.length - 1)) * 100}%` },
-          ]}
-        />
-      </View>
-
-      <View style={styles.stepperContainer}>
-        {steps.map((step, idx) => {
-          const Icon = step.icon;
-          const isCompleted = idx <= currentStepIdx;
-          const isCurrent = idx === currentStepIdx;
-
-          return (
-            <View key={step.status} style={styles.stepRow}>
-              <View style={styles.stepLeft}>
+      {/* Compact progress rail */}
+      <View style={styles.progressBlock}>
+        <View style={styles.progressTrack}>
+          <Animated.View style={[styles.progressFill, progressStyle]} />
+        </View>
+        <View style={styles.railRow}>
+          {visiblePipeline.map((step, idx) => {
+            const Icon = step.icon;
+            const done = idx <= safeIdx;
+            const current = idx === safeIdx;
+            return (
+              <Animated.View
+                key={step.status}
+                entering={FadeInRight.delay(40 + idx * 35).duration(280)}
+                style={styles.railStep}
+              >
                 <View
                   style={[
-                    styles.stepIconCircle,
-                    isCompleted && styles.stepIconCircleCompleted,
-                    isCurrent && styles.stepIconCircleCurrent,
+                    styles.railDot,
+                    done && styles.railDotDone,
+                    current && styles.railDotCurrent,
                   ]}
                 >
                   <Icon
-                    size={14}
-                    color={
-                      isCompleted
-                        ? isCurrent
-                          ? "#FFFFFF"
-                          : "#D9A51C"
-                        : "#806D63"
-                    }
-                    strokeWidth={2.5}
+                    size={12}
+                    color={current ? "#FFFFFF" : done ? "#D9A51C" : "#9A8B80"}
+                    strokeWidth={2.4}
                   />
                 </View>
-                {idx < steps.length - 1 && (
-                  <View
-                    style={[
-                      styles.stepLine,
-                      idx < currentStepIdx && styles.stepLineCompleted,
-                    ]}
-                  />
-                )}
-              </View>
-
-              <View style={styles.stepInfo}>
-                <Text
-                  style={[
-                    styles.stepTitle,
-                    isCompleted && styles.stepTitleCompleted,
-                    isCurrent && styles.stepTitleCurrent,
-                  ]}
-                >
-                  {step.title}
-                </Text>
-                <Text style={styles.stepDesc}>{step.desc}</Text>
-              </View>
-            </View>
-          );
-        })}
+              </Animated.View>
+            );
+          })}
+        </View>
       </View>
 
-      {order.order_type === "delivery" &&
-        order.delivery_address?.address_line_1 && (
-          <View style={styles.deliveryBlock}>
-            <View style={styles.deliveryHeader}>
-              <MapPin size={14} color="#D9A51C" />
-              <Text style={styles.deliveryLabel}>
-                {order.delivery_address.label || "Delivery"}
-                {typeof order.delivery_address.latitude === "number" &&
-                typeof order.delivery_address.longitude === "number"
-                  ? " · GPS pin"
-                  : ""}
-              </Text>
-            </View>
-            <Text style={styles.deliveryText}>
-              {mapsQueryFromAddress(order.delivery_address)}
+      {/* Expandable details — not one giant dump */}
+      <ExpandSection
+        title="Items"
+        meta={`${itemCount} item${itemCount === 1 ? "" : "s"} · Rs. ${order.total}`}
+        defaultOpen={false}
+      >
+        {order.items.map((item, i) => (
+          <View key={`${item.item_name}-${i}`} style={styles.summaryItemRow}>
+            <Text style={styles.summaryItemText} numberOfLines={2}>
+              {item.quantity}× {item.item_name}
             </Text>
-            <Pressable
-              style={styles.mapsBtn}
-              onPress={() => {
-                void openInMaps({
-                  latitude: order.delivery_address.latitude,
-                  longitude: order.delivery_address.longitude,
-                  label: order.delivery_address.label || "Delivery",
-                  addressLine: mapsQueryFromAddress(order.delivery_address),
-                }).then((ok) => {
-                  if (!ok) {
-                    showAlert("No map location available for this order.", "Maps");
-                  }
-                });
-              }}
-            >
-              <ExternalLink size={12} color="#3A2018" strokeWidth={2.5} />
-              <Text style={styles.mapsBtnText}>Open in Maps</Text>
-            </Pressable>
+            <Text style={styles.summaryItemPrice}>Rs. {item.total_price}</Text>
           </View>
-        )}
+        ))}
+        <View style={styles.summaryTotalRow}>
+          <Text style={styles.summaryTotalLabel}>Total</Text>
+          <Text style={styles.summaryTotalValue}>Rs. {order.total}</Text>
+        </View>
+      </ExpandSection>
 
-      <View style={styles.paymentRow}>
+      {order.order_type === "delivery" &&
+      order.delivery_address?.address_line_1 ? (
+        <ExpandSection
+          title="Delivery"
+          meta={order.delivery_address.label || "Address"}
+        >
+          <Text style={styles.deliveryText}>
+            {mapsQueryFromAddress(order.delivery_address)}
+          </Text>
+          <Pressable
+            style={styles.mapsBtn}
+            onPress={() => {
+              void openInMaps({
+                latitude: order.delivery_address.latitude,
+                longitude: order.delivery_address.longitude,
+                label: order.delivery_address.label || "Delivery",
+                addressLine: mapsQueryFromAddress(order.delivery_address),
+              }).then((ok) => {
+                if (!ok) {
+                  showAlert(
+                    "No map location available for this order.",
+                    "Maps"
+                  );
+                }
+              });
+            }}
+          >
+            <ExternalLink size={12} color="#3A2018" strokeWidth={2.5} />
+            <Text style={styles.mapsBtnText}>Open in Maps</Text>
+          </Pressable>
+        </ExpandSection>
+      ) : null}
+
+      {order.rider?.name ||
+      (order.order_type === "delivery" &&
+        order.status === "out_for_delivery") ? (
+        <ExpandSection
+          title="Rider"
+          meta={order.rider?.name || "Assigning…"}
+          defaultOpen={order.status === "out_for_delivery"}
+        >
+          {order.rider?.name ? (
+            <>
+              <Text style={styles.riderName}>{order.rider.name}</Text>
+              {order.rider.phone ? (
+                <Pressable
+                  style={styles.riderCall}
+                  onPress={() => {
+                    void Linking.openURL(`tel:${order.rider!.phone}`);
+                  }}
+                >
+                  <Phone size={13} color="#3A2018" />
+                  <Text style={styles.riderPhone}>{order.rider.phone}</Text>
+                </Pressable>
+              ) : null}
+              <Text style={styles.riderHint}>
+                Live map tracking appears when the kitchen shares rider GPS.
+              </Text>
+            </>
+          ) : (
+            <Text style={styles.riderHint}>
+              Rider details show here once assigned. Use Open in Maps for your
+              delivery pin.
+            </Text>
+          )}
+        </ExpandSection>
+      ) : null}
+
+      <View style={styles.paymentStrip}>
         <Text style={styles.paymentMethod}>
           {paymentMethodLabel(order.payment_method)}
         </Text>
-        {(() => {
-          const pay = paymentStatusLabel(order.payment_status);
-          return (
-            <View
-              style={[
-                styles.paymentBadge,
-                pay.tone === "ok" && styles.paymentBadgeOk,
-                pay.tone === "warn" && styles.paymentBadgeWarn,
-                pay.tone === "bad" && styles.paymentBadgeBad,
-              ]}
-            >
-              <Text style={styles.paymentBadgeText}>{pay.label}</Text>
-            </View>
-          );
-        })()}
+        <View
+          style={[
+            styles.paymentBadge,
+            pay.tone === "ok" && styles.paymentBadgeOk,
+            pay.tone === "warn" && styles.paymentBadgeWarn,
+            pay.tone === "bad" && styles.paymentBadgeBad,
+          ]}
+        >
+          <Text style={styles.paymentBadgeText}>{pay.label}</Text>
+        </View>
       </View>
 
       {needsPaymentRetry(order) ? (
@@ -414,42 +562,111 @@ function ActiveOrderCard({
           )}
         </Pressable>
       ) : null}
+    </Animated.View>
+  );
+}
 
-      {order.rider?.name ? (
-        <View style={styles.riderBlock}>
-          <Text style={styles.riderTitle}>Rider</Text>
-          <Text style={styles.riderName}>{order.rider.name}</Text>
-          {order.rider.phone ? (
-            <Text style={styles.riderPhone}>{order.rider.phone}</Text>
-          ) : null}
-          <Text style={styles.riderHint}>
-            Live map tracking arrives when the kitchen shares rider GPS.
-          </Text>
-        </View>
-      ) : order.order_type === "delivery" &&
-        order.status === "out_for_delivery" ? (
-        <Text style={styles.riderHintSolo}>
-          Rider details appear here once assigned. Use Open in Maps for your
-          delivery pin.
-        </Text>
-      ) : null}
+function PastOrderCard({
+  order,
+  index,
+  onReorder,
+}: {
+  order: CustomerOrder;
+  index: number;
+  onReorder: (order: CustomerOrder) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const chevron = useSharedValue(0);
+  const cancelled = order.status === "cancelled";
+  const itemPreview = order.items
+    .slice(0, 2)
+    .map((i) => `${i.quantity}× ${i.item_name}`)
+    .join(", ");
+  const more =
+    order.items.length > 2 ? ` +${order.items.length - 2} more` : "";
 
-      <View style={styles.activeItemsSummary}>
-        <Text style={styles.summaryTitle}>Ordered Items:</Text>
-        {order.items.map((item, i) => (
-          <View key={i} style={styles.summaryItemRow}>
-            <Text style={styles.summaryItemText}>
-              {item.quantity}x {item.item_name}
-            </Text>
-            <Text style={styles.summaryItemPrice}>Rs. {item.total_price}</Text>
+  const toggle = () => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    const next = !open;
+    setOpen(next);
+    chevron.value = withTiming(next ? 1 : 0, { duration: 220 });
+  };
+
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${chevron.value * 180}deg` }],
+  }));
+
+  return (
+    <Animated.View
+      entering={FadeInDown.delay(Math.min(120 + index * 55, 360))
+        .duration(320)
+        .easing(Easing.out(Easing.cubic))}
+      layout={LinearTransition.springify().damping(18)}
+      style={styles.pastCard}
+    >
+      <Pressable
+        style={styles.pastHeader}
+        onPress={toggle}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+      >
+        <View style={styles.pastHeaderCopy}>
+          <View style={styles.pastTitleRow}>
+            <Text style={styles.pastOrderNum}>{order.order_number}</Text>
+            <View
+              style={[
+                styles.statusChip,
+                cancelled ? styles.statusChipBad : styles.statusChipOk,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statusChipText,
+                  cancelled && styles.statusChipTextBad,
+                ]}
+              >
+                {cancelled ? "Cancelled" : "Delivered"}
+              </Text>
+            </View>
           </View>
-        ))}
-        <View style={styles.summaryTotalRow}>
-          <Text style={styles.summaryTotalLabel}>Total:</Text>
-          <Text style={styles.summaryTotalValue}>Rs. {order.total}</Text>
+          <Text style={styles.pastDate} numberOfLines={1}>
+            {formatPlacedAt(order.placed_at)} · Rs. {order.total}
+          </Text>
+          {!open ? (
+            <Text style={styles.pastPreview} numberOfLines={1}>
+              {itemPreview}
+              {more}
+            </Text>
+          ) : null}
         </View>
-      </View>
-    </View>
+        <Animated.View style={chevronStyle}>
+          <ChevronDown size={16} color="#806D63" />
+        </Animated.View>
+      </Pressable>
+
+      {open ? (
+        <View style={styles.pastBody}>
+          {order.items.map((item, idx) => (
+            <View key={idx} style={styles.summaryItemRow}>
+              <Text style={styles.summaryItemText}>
+                {item.quantity}× {item.item_name}
+              </Text>
+              <Text style={styles.summaryItemPrice}>Rs. {item.total_price}</Text>
+            </View>
+          ))}
+          <RateOrderRow order={order} />
+          {!cancelled ? (
+            <Pressable
+              style={styles.reorderBtn}
+              onPress={() => onReorder(order)}
+            >
+              <RotateCcw size={13} color="#3A2018" strokeWidth={2.5} />
+              <Text style={styles.reorderText}>Reorder</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </Animated.View>
   );
 }
 
@@ -465,12 +682,12 @@ export default function OrdersScreen() {
   const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
   const focusOrderId = useOrdersFocusStore((s) => s.focusOrderId);
   const consumeFocusOrderId = useOrdersFocusStore((s) => s.consumeFocusOrderId);
-  const scrollRef = React.useRef<ScrollView>(null);
-  const [highlightId, setHighlightId] = React.useState<number | null>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
 
   useOrderLiveSync();
 
-  React.useEffect(() => {
+  useEffect(() => {
     const id = consumeFocusOrderId();
     if (id == null) return;
     setHighlightId(id);
@@ -483,7 +700,7 @@ export default function OrdersScreen() {
     return () => clearTimeout(t);
   }, [focusOrderId, consumeFocusOrderId, fetchMyOrders]);
 
-  const onPullRefresh = React.useCallback(async () => {
+  const onPullRefresh = useCallback(async () => {
     await Promise.all([
       fetchMyOrders({ force: true }),
       fetchStatus({ force: true }),
@@ -491,168 +708,127 @@ export default function OrdersScreen() {
   }, [fetchMyOrders, fetchStatus]);
   const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
-  const handleReorder = (order: CustomerOrder) => {
-    const n = reorderToCart(order);
-    if (n === 0) {
+  const handleReorder = useCallback(
+    (order: CustomerOrder) => {
+      const n = reorderToCart(order);
+      if (n === 0) {
+        showAlert(
+          "Those items are unavailable right now. Browse the menu instead.",
+          "Reorder"
+        );
+        router.push("/menu");
+        return;
+      }
       showAlert(
-        "Those items are unavailable right now. Browse the menu instead.",
+        `Added ${n} item${n === 1 ? "" : "s"} to your cart.`,
         "Reorder"
       );
-      router.push("/menu");
-      return;
-    }
-    showAlert(
-      `Added ${n} item${n === 1 ? "" : "s"} to your cart.`,
-      "Reorder"
-    );
-    router.push("/cart");
-  };
+      router.push("/cart");
+    },
+    [reorderToCart, router]
+  );
 
-  const liveActive =
-    activeOrders.length > 0 ? activeOrders : activeOrder ? [activeOrder] : [];
+  const liveActive = useMemo(() => {
+    const list =
+      activeOrders.length > 0 ? activeOrders : activeOrder ? [activeOrder] : [];
+    if (highlightId == null) return list;
+    return [...list].sort((a, b) => {
+      if (a.id === highlightId) return -1;
+      if (b.id === highlightId) return 1;
+      return 0;
+    });
+  }, [activeOrders, activeOrder, highlightId]);
+
   const ordersBooting =
     isLoading && liveActive.length === 0 && pastOrders.length === 0;
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScreenTransition route="/orders">
-      <ScreenHeader
-        title="Orders"
-        subtitle="Live kitchen updates"
-        showBack
-        right={
-          <View style={styles.liveChip}>
-            <View
-              style={[
-                styles.liveChipDot,
-                liveStatus === "live" && styles.pulsingDotLive,
-                liveStatus === "offline" && styles.pulsingDotOffline,
-                (liveStatus === "connecting" || liveStatus === "polling") &&
-                  styles.pulsingDotBusy,
-              ]}
-            />
-            <Text style={styles.liveChipText}>{liveLabel(liveStatus)}</Text>
-          </View>
-        }
-      />
+        <ScreenHeader
+          title="Orders"
+          subtitle="Live kitchen updates"
+          showBack
+          right={
+            <View style={styles.liveChip}>
+              <View
+                style={[
+                  styles.liveChipDot,
+                  liveStatus === "live" && styles.pulsingDotLive,
+                  liveStatus === "offline" && styles.pulsingDotOffline,
+                  (liveStatus === "connecting" || liveStatus === "polling") &&
+                    styles.pulsingDotBusy,
+                ]}
+              />
+              <Text style={styles.liveChipText}>{liveLabel(liveStatus)}</Text>
+            </View>
+          }
+        />
 
-      <ScrollView
-        ref={scrollRef}
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl {...refreshControlProps} />}
-      >
-        {ordersBooting ? (
-          <OrdersSkeleton />
-        ) : (
-          <>
-        {liveActive.length > 0 ? (
-          [...liveActive]
-            .sort((a, b) => {
-              if (highlightId == null) return 0;
-              if (a.id === highlightId) return -1;
-              if (b.id === highlightId) return 1;
-              return 0;
-            })
-            .map((order) => (
-            <ActiveOrderCard
-              key={order.id}
-              order={order}
-              feedStatus={liveStatus}
-              highlighted={order.id === highlightId}
-            />
-          ))
-        ) : (
-          <View style={styles.noActiveCard}>
-            <Clock size={32} color="#D9A51C" />
-            <Text style={styles.noActiveTitle}>No Active Orders</Text>
-            <Text style={styles.noActiveSub}>
-              You don&apos;t have any orders currently in transit.
-            </Text>
-            <Pressable
-              style={styles.orderNowBtn}
-              onPress={() => router.push("/menu")}
-            >
-              <Text style={styles.orderNowBtnText}>Browse Menu</Text>
-            </Pressable>
-          </View>
-        )}
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={<RefreshControl {...refreshControlProps} />}
+        >
+          {ordersBooting ? (
+            <OrdersSkeleton />
+          ) : (
+            <>
+              <Text style={styles.blockLabel}>
+                {liveActive.length > 0 ? "In progress" : "Active"}
+              </Text>
 
-        <View style={styles.pastSection}>
-          <Text style={styles.pastSectionTitle}>Past Orders & Receipts</Text>
-
-          <View style={styles.pastList}>
-            {pastOrders.length === 0 ? (
-              <Text style={styles.pastEmpty}>No past orders yet.</Text>
-            ) : (
-              pastOrders.map((order) => (
-                <View key={order.id} style={styles.pastOrderCard}>
-                  <View style={styles.pastHeader}>
-                    <View>
-                      <Text style={styles.pastOrderNum}>
-                        {order.order_number} &bull; {order.restaurant_name}
-                      </Text>
-                      <Text style={styles.pastDate}>
-                        {order.status === "cancelled"
-                          ? "Cancelled"
-                          : "Delivered"}{" "}
-                        &bull; Rs. {order.total}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.deliveredBadge,
-                        order.status === "cancelled" && styles.cancelledBadge,
-                      ]}
-                    >
-                      <CheckCircle2
-                        size={12}
-                        color={
-                          order.status === "cancelled" ? "#D9362B" : "#4D8A35"
-                        }
-                      />
-                      <Text
-                        style={[
-                          styles.deliveredBadgeText,
-                          order.status === "cancelled" &&
-                            styles.cancelledBadgeText,
-                        ]}
-                      >
-                        {order.status === "cancelled"
-                          ? "Cancelled"
-                          : "Delivered"}
-                      </Text>
-                    </View>
+              {liveActive.length > 0 ? (
+                liveActive.map((order, index) => (
+                  <ActiveOrderCard
+                    key={order.id}
+                    order={order}
+                    feedStatus={liveStatus}
+                    highlighted={order.id === highlightId}
+                    index={index}
+                  />
+                ))
+              ) : (
+                <Animated.View
+                  entering={FadeInDown.duration(320)}
+                  style={styles.emptyActive}
+                >
+                  <View style={styles.emptyIcon}>
+                    <Clock size={22} color="#D9A51C" />
                   </View>
+                  <Text style={styles.emptyTitle}>Nothing cooking</Text>
+                  <Text style={styles.emptySub}>
+                    When you place an order, live kitchen updates show up here.
+                  </Text>
+                  <AnimatedPressable
+                    style={styles.orderNowBtn}
+                    onPress={() => router.push("/menu")}
+                  >
+                    <Text style={styles.orderNowBtnText}>Browse menu</Text>
+                  </AnimatedPressable>
+                </Animated.View>
+              )}
 
-                  <View style={styles.pastItemsList}>
-                    {order.items.map((item, idx) => (
-                      <Text key={idx} style={styles.pastItemText}>
-                        &bull; {item.quantity}x {item.item_name}
-                      </Text>
-                    ))}
-                  </View>
-
-                  <RateOrderRow order={order} />
-
-                  {order.status !== "cancelled" && (
-                    <Pressable
-                      style={styles.reorderBtn}
-                      onPress={() => handleReorder(order)}
-                    >
-                      <RotateCcw size={12} color="#D9A51C" strokeWidth={2.5} />
-                      <Text style={styles.reorderText}>Reorder to cart</Text>
-                    </Pressable>
-                  )}
-                </View>
-              ))
-            )}
-          </View>
-        </View>
-          </>
-        )}
-      </ScrollView>
+              <View style={styles.pastSection}>
+                <Text style={styles.blockLabel}>History</Text>
+                {pastOrders.length === 0 ? (
+                  <Text style={styles.pastEmpty}>No past orders yet.</Text>
+                ) : (
+                  pastOrders.map((order, index) => (
+                    <PastOrderCard
+                      key={order.id}
+                      order={order}
+                      index={index}
+                      onReorder={handleReorder}
+                    />
+                  ))
+                )}
+              </View>
+            </>
+          )}
+        </ScrollView>
       </ScreenTransition>
     </SafeAreaView>
   );
@@ -680,136 +856,220 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#3A2018",
   },
-  pulsingDotLive: { backgroundColor: "#4D8A35" },
-  pulsingDotOffline: { backgroundColor: "#D9362B" },
-  pulsingDotBusy: { backgroundColor: "#D9A51C" },
-  scroll: { flex: 1 },
-  scrollContent: { padding: 16, paddingBottom: 100, gap: 16 },
-  activeOrderCardFocused: {
-    borderColor: "#D9A51C",
-    borderWidth: 2,
-  },
-  retryPayBtn: {
-    marginTop: 10,
-    alignSelf: "flex-start",
-    backgroundColor: "#FFF4DE",
-    borderWidth: 1,
-    borderColor: "#F0E0B8",
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  retryPayText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#3A2018",
-  },
-  activeOrderCard: {
-    backgroundColor: "#FFFFFF",
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-    borderRadius: 24,
-    padding: 16,
-  },
-  activeHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    borderBottomWidth: 1,
-    borderBottomColor: "#E9DED5",
-    paddingBottom: 12,
-  },
-  activeBadgeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginBottom: 4,
-  },
   pulsingDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: "#4D8A35",
+    backgroundColor: "#806D63",
   },
-  activeBadgeText: {
-    fontSize: 10,
-    fontWeight: "900",
-    color: "#4D8A35",
-    letterSpacing: 0.5,
+  pulsingDotLive: { backgroundColor: "#4D8A35" },
+  pulsingDotOffline: { backgroundColor: "#D9362B" },
+  pulsingDotBusy: { backgroundColor: "#D9A51C" },
+  scroll: { flex: 1 },
+  scrollContent: { padding: 16, paddingBottom: 110, gap: 12 },
+  blockLabel: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#806D63",
+    letterSpacing: 0.2,
+    marginBottom: 2,
+    marginTop: 4,
   },
-  orderNumberText: { fontSize: 16, fontWeight: "900", color: "#2B1A15" },
-  etaContainer: { alignItems: "flex-end", gap: 4 },
-  etaLabel: { fontSize: 10, color: "#806D63" },
-  etaTime: { fontSize: 18, fontWeight: "900", color: "#D9A51C" },
-  shareBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 10,
-    backgroundColor: "#F5EDE4",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  progressTrack: {
-    height: 4,
-    backgroundColor: "#E9DED5",
-    borderRadius: 2,
-    marginTop: 14,
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: 4,
-    backgroundColor: "#D9A51C",
-    borderRadius: 2,
-  },
-  stepperContainer: { paddingVertical: 16 },
-  stepRow: { flexDirection: "row", minHeight: 52 },
-  stepLeft: { alignItems: "center", width: 32 },
-  stepIconCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: "#F5EDE4",
-    alignItems: "center",
-    justifyContent: "center",
-    zIndex: 2,
-  },
-  stepIconCircleCompleted: { backgroundColor: "rgba(217, 165, 28, 0.2)" },
-  stepIconCircleCurrent: { backgroundColor: "#3A2018" },
-  stepLine: {
-    width: 2,
-    flex: 1,
-    backgroundColor: "#E9DED5",
-    marginVertical: 2,
-  },
-  stepLineCompleted: { backgroundColor: "#D9A51C" },
-  stepInfo: { flex: 1, paddingLeft: 10, paddingTop: 3 },
-  stepTitle: { fontSize: 12, fontWeight: "600", color: "#806D63" },
-  stepTitleCompleted: { color: "#2B1A15" },
-  stepTitleCurrent: { color: "#D9A51C", fontWeight: "800" },
-  stepDesc: { fontSize: 10, color: "#806D63", marginTop: 1 },
-  deliveryBlock: {
-    backgroundColor: "#FFFCF7",
-    borderWidth: 1,
+
+  liveCard: {
+    backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 12,
-    gap: 6,
+    borderWidth: 1,
+    borderRadius: 22,
+    overflow: "hidden",
+    marginBottom: 4,
   },
-  deliveryHeader: {
+  liveCardFocused: {
+    borderColor: "#D9A51C",
+    borderWidth: 1.5,
+  },
+  liveHero: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 12,
+    backgroundColor: "#FFFCF7",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#E9DED5",
+    gap: 4,
+  },
+  liveHeroTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  liveBadgeRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
   },
-  deliveryLabel: {
+  liveBadgeText: {
     fontSize: 11,
+    fontWeight: "800",
+    color: "#5C463C",
+    letterSpacing: 0.2,
+  },
+  liveStatusTitle: {
+    marginTop: 6,
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#2B1A15",
+    letterSpacing: -0.4,
+  },
+  liveStatusHint: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#806D63",
+  },
+  liveMetaRow: {
+    marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  orderNumberText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  etaPill: {
+    alignItems: "flex-end",
+    backgroundColor: "#F5EDE4",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  etaPillLabel: {
+    fontSize: 9,
+    fontWeight: "800",
+    color: "#806D63",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+  },
+  etaPillValue: {
+    fontSize: 15,
+    fontWeight: "900",
+    color: "#D9A51C",
+  },
+  shareBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
+    backgroundColor: "#F5EDE4",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  progressBlock: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 8,
+    gap: 10,
+  },
+  progressTrack: {
+    height: 3,
+    backgroundColor: "#E9DED5",
+    borderRadius: 2,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: 3,
+    backgroundColor: "#D9A51C",
+    borderRadius: 2,
+  },
+  railRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  railStep: {
+    alignItems: "center",
+  },
+  railDot: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: "#F5EDE4",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  railDotDone: {
+    backgroundColor: "rgba(217,165,28,0.18)",
+  },
+  railDotCurrent: {
+    backgroundColor: "#3A2018",
+  },
+
+  section: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#E9DED5",
+  },
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  sectionHeaderCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  sectionTitle: {
+    fontSize: 13,
     fontWeight: "800",
     color: "#2B1A15",
   },
-  deliveryText: {
+  sectionMeta: {
     fontSize: 11,
+    fontWeight: "600",
     color: "#806D63",
-    lineHeight: 16,
+  },
+  sectionBody: {
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    gap: 6,
+  },
+
+  summaryItemRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  summaryItemText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#2B1A15",
+  },
+  summaryItemPrice: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#3A2018",
+  },
+  summaryTotalRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#E9DED5",
+    paddingTop: 8,
+    marginTop: 4,
+  },
+  summaryTotalLabel: { fontSize: 13, fontWeight: "800", color: "#2B1A15" },
+  summaryTotalValue: { fontSize: 14, fontWeight: "900", color: "#3A2018" },
+
+  deliveryText: {
+    fontSize: 12,
+    color: "#5C463C",
+    lineHeight: 17,
+    fontWeight: "500",
   },
   mapsBtn: {
     alignSelf: "flex-start",
@@ -818,21 +1078,36 @@ const styles = StyleSheet.create({
     gap: 6,
     backgroundColor: "#F5EDE4",
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    marginTop: 2,
+    paddingVertical: 7,
+    borderRadius: 10,
+    marginTop: 4,
   },
   mapsBtnText: {
     fontSize: 11,
     fontWeight: "800",
     color: "#3A2018",
   },
-  paymentRow: {
+
+  riderName: { fontSize: 14, fontWeight: "800", color: "#2B1A15" },
+  riderCall: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    alignSelf: "flex-start",
+    marginTop: 2,
+  },
+  riderPhone: { fontSize: 13, color: "#3A2018", fontWeight: "700" },
+  riderHint: { fontSize: 11, color: "#806D63", marginTop: 4, lineHeight: 15 },
+
+  paymentStrip: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
-    marginBottom: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#E9DED5",
   },
   paymentMethod: {
     fontSize: 12,
@@ -853,151 +1128,122 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "800",
     color: "#2B1A15",
-    letterSpacing: 0.2,
   },
-  riderBlock: {
-    backgroundColor: "#F8F1E8",
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 10,
-    gap: 2,
-  },
-  riderTitle: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#806D63",
-    letterSpacing: 0.4,
-    textTransform: "uppercase",
-  },
-  riderName: { fontSize: 14, fontWeight: "800", color: "#2B1A15" },
-  riderPhone: { fontSize: 12, color: "#3A2018", fontWeight: "600" },
-  riderHint: { fontSize: 11, color: "#806D63", marginTop: 4, lineHeight: 15 },
-  riderHintSolo: {
-    fontSize: 11,
-    color: "#806D63",
-    marginBottom: 10,
-    lineHeight: 15,
-  },
-  activeItemsSummary: {
-    backgroundColor: "#F5EDE4",
-    padding: 12,
-    borderRadius: 14,
-    gap: 4,
-  },
-  summaryTitle: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#806D63",
-    marginBottom: 2,
-  },
-  summaryItemRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-  },
-  summaryItemText: { fontSize: 11, color: "#2B1A15" },
-  summaryItemPrice: { fontSize: 11, fontWeight: "700", color: "#3A2018" },
-  summaryTotalRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    borderTopWidth: 1,
-    borderTopColor: "#E9DED5",
-    paddingTop: 6,
-    marginTop: 4,
-  },
-  summaryTotalLabel: { fontSize: 12, fontWeight: "800", color: "#2B1A15" },
-  summaryTotalValue: { fontSize: 13, fontWeight: "900", color: "#3A2018" },
-  noActiveCard: {
-    backgroundColor: "#FFFFFF",
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-    borderRadius: 24,
-    padding: 24,
+  retryPayBtn: {
+    marginHorizontal: 16,
+    marginBottom: 14,
     alignItems: "center",
-    gap: 8,
-    marginHorizontal: 0,
-  },
-  noActiveTitle: { fontSize: 15, fontWeight: "800", color: "#2B1A15" },
-  noActiveSub: { fontSize: 11, color: "#806D63", textAlign: "center" },
-  orderNowBtn: {
-    backgroundColor: "#3A2018",
-    paddingHorizontal: 20,
-    paddingVertical: 10,
+    backgroundColor: "#FFF4DE",
+    borderWidth: 1,
+    borderColor: "#F0E0B8",
     borderRadius: 12,
-    marginTop: 6,
+    paddingVertical: 11,
   },
-  orderNowBtnText: { fontSize: 12, fontWeight: "800", color: "#FFFFFF" },
-  pastSection: { marginTop: 6 },
-  pastSectionTitle: {
-    fontSize: 15,
+  retryPayText: {
+    fontSize: 13,
     fontWeight: "800",
     color: "#3A2018",
-    marginBottom: 12,
   },
-  pastEmpty: { fontSize: 12, color: "#806D63" },
-  pastList: { gap: 10 },
-  pastOrderCard: {
+
+  emptyActive: {
+    alignItems: "center",
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+    gap: 8,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+  },
+  emptyIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    backgroundColor: "#F5EDE4",
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  emptyTitle: { fontSize: 16, fontWeight: "800", color: "#2B1A15" },
+  emptySub: {
+    fontSize: 12,
+    color: "#806D63",
+    textAlign: "center",
+    lineHeight: 17,
+    maxWidth: 260,
+  },
+  orderNowBtn: {
+    backgroundColor: "#3A2018",
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 12,
+    marginTop: 8,
+  },
+  orderNowBtnText: { fontSize: 13, fontWeight: "800", color: "#FFFFFF" },
+
+  pastSection: { marginTop: 10, gap: 10 },
+  pastEmpty: { fontSize: 12, color: "#806D63", marginTop: 2 },
+  pastCard: {
     backgroundColor: "#FFFFFF",
     borderColor: "#E9DED5",
     borderWidth: 1,
     borderRadius: 18,
-    padding: 14,
-    gap: 8,
+    overflow: "hidden",
   },
   pastHeader: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
   },
-  pastOrderNum: { fontSize: 12, fontWeight: "800", color: "#2B1A15" },
-  pastDate: { fontSize: 10, color: "#806D63", marginTop: 2 },
-  deliveredBadge: {
+  pastHeaderCopy: { flex: 1, minWidth: 0, gap: 3 },
+  pastTitleRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    backgroundColor: "rgba(77, 138, 53, 0.15)",
+    gap: 8,
+    flexWrap: "wrap",
+  },
+  pastOrderNum: { fontSize: 13, fontWeight: "800", color: "#2B1A15" },
+  pastDate: { fontSize: 11, color: "#806D63", fontWeight: "600" },
+  pastPreview: { fontSize: 11, color: "#5C463C", marginTop: 2 },
+  statusChip: {
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 2,
     borderRadius: 8,
   },
-  cancelledBadge: { backgroundColor: "rgba(217, 54, 43, 0.12)" },
-  deliveredBadgeText: { fontSize: 10, fontWeight: "800", color: "#4D8A35" },
-  cancelledBadgeText: { color: "#D9362B" },
-  pastItemsList: { gap: 2 },
-  pastItemText: { fontSize: 11, color: "#806D63" },
+  statusChipOk: { backgroundColor: "rgba(77, 138, 53, 0.14)" },
+  statusChipBad: { backgroundColor: "rgba(217, 54, 43, 0.12)" },
+  statusChipText: { fontSize: 10, fontWeight: "800", color: "#4D8A35" },
+  statusChipTextBad: { color: "#D9362B" },
+  pastBody: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#E9DED5",
+    paddingTop: 10,
+  },
   reorderBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
     alignSelf: "flex-start",
-    backgroundColor: "rgba(217, 165, 28, 0.12)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    marginTop: 4,
+    backgroundColor: "#F5EDE4",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    marginTop: 6,
   },
-  reorderText: { fontSize: 11, fontWeight: "700", color: "#D9A51C" },
-  rateRow: {
-    marginTop: 4,
-    gap: 6,
-  },
-  rateLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#806D63",
-  },
-  rateStars: {
-    flexDirection: "row",
-    gap: 6,
-  },
+  reorderText: { fontSize: 12, fontWeight: "800", color: "#3A2018" },
+  rateRow: { marginTop: 6, gap: 6 },
+  rateLabel: { fontSize: 12, fontWeight: "700", color: "#806D63" },
+  rateStars: { flexDirection: "row", gap: 8 },
   ratedRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     marginTop: 4,
   },
-  ratedText: {
-    fontSize: 11,
-    color: "#806D63",
-    marginLeft: 4,
-  },
+  ratedText: { fontSize: 11, color: "#806D63", marginLeft: 4 },
 });

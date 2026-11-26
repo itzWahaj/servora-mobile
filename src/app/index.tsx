@@ -631,8 +631,8 @@ const styles = StyleSheet.create({
   },
   fulfillmentPad: {
     paddingHorizontal: 16,
-    paddingTop: 2,
-    paddingBottom: 12,
+    paddingTop: 0,
+    paddingBottom: 8,
     backgroundColor: "#FFFCF7",
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "#E9DED5",

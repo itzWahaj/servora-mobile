@@ -18,6 +18,7 @@ import { useRestaurantStore } from '@/stores/useRestaurantStore';
 import { useCartStore } from '@/stores/useCartStore';
 import { useFavoritesStore } from '@/stores/useFavoritesStore';
 import { usePrefsStore } from '@/stores/usePrefsStore';
+import { useMenuStore } from '@/stores/useMenuStore';
 import { useOfflineOrderQueue } from '@/stores/useOfflineOrderQueue';
 import { useDeepLinks } from '@/hooks/useDeepLinks';
 import { isStaffUser } from '@/lib/api';
@@ -33,6 +34,8 @@ export default function TabLayout() {
   const hydrateFavorites = useFavoritesStore((s) => s.hydrate);
   const hydratePrefs = usePrefsStore((s) => s.hydrate);
   const hydrateOfflineQueue = useOfflineOrderQueue((s) => s.hydrate);
+  const hydrateMenu = useMenuStore((s) => s.hydrate);
+  const fetchMenu = useMenuStore((s) => s.fetchMenu);
   const fetchStatus = useRestaurantStore((s) => s.fetchStatus);
   const authReady = useAuthStore((s) => s.authReady);
   const customer = useAuthStore((s) => s.customer);
@@ -49,6 +52,7 @@ export default function TabLayout() {
     void hydrateFavorites();
     void hydratePrefs();
     void hydrateOfflineQueue();
+    void hydrateMenu();
     void fetchStatus({ force: true });
   }, [
     hydrateAuth,
@@ -56,8 +60,22 @@ export default function TabLayout() {
     hydrateFavorites,
     hydratePrefs,
     hydrateOfflineQueue,
+    hydrateMenu,
     fetchStatus,
   ]);
+
+  // Prefetch public menu catalog early (disk hydrate first, then network).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      await hydrateMenu();
+      if (cancelled) return;
+      void fetchMenu();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateMenu, fetchMenu]);
 
   // Keep clock / wifi / battery visible (splash Modal can hide them on Android).
   useEffect(() => {
@@ -72,7 +90,9 @@ export default function TabLayout() {
     void SystemUI.setBackgroundColorAsync(BRAND_BG);
   }, []);
 
+  // Delivery / pickup only after a signed-in customer — never before AuthGate.
   const needsFulfillmentGate =
+    Boolean(customer) &&
     prefsHydrated &&
     (!fulfillmentSetupDone ||
       (orderType === 'delivery' && !selectedAddress));
@@ -83,16 +103,14 @@ export default function TabLayout() {
         <View style={styles.root}>
           <StatusBar style="dark" hidden={false} />
           {authReady ? (
-            customer ? (
-              isStaffUser(customer) ? (
-                <StaffShell />
-              ) : needsFulfillmentGate ? (
-                <FulfillmentGate />
-              ) : (
-                <AppTabs />
-              )
-            ) : (
+            !customer ? (
               <AuthGate />
+            ) : isStaffUser(customer) ? (
+              <StaffShell />
+            ) : needsFulfillmentGate ? (
+              <FulfillmentGate />
+            ) : (
+              <AppTabs />
             )
           ) : (
             <View style={styles.root} />

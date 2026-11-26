@@ -13,7 +13,7 @@ import {
   register as apiRegister,
   setDefaultAddress,
   setSessionInvalidatedHandler,
-  updateMyPhone,
+  confirmPhoneChange,
 } from "@/lib/api";
 import { useFavoritesStore } from "@/stores/useFavoritesStore";
 import { usePrefsStore } from "@/stores/usePrefsStore";
@@ -47,8 +47,8 @@ interface AuthState {
     latitude?: number | null;
     longitude?: number | null;
   }) => Promise<Address>;
-  /** Save / update phone on the signed-in account (Google users often lack one). */
-  updatePhone: (phone: string) => Promise<void>;
+  /** Save phone after email OTP verification. */
+  updatePhone: (phone: string, otp: string) => Promise<void>;
   /** Create/reuse guest customer + address, then hydrate session */
   ensureGuestCheckout: (draft: GuestDeliveryDraft) => Promise<Address>;
 }
@@ -80,6 +80,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
     const token = await getAccessToken();
     if (!token) {
+      usePrefsStore.getState().resetFulfillmentSetup();
       set({
         customer: null,
         addresses: [],
@@ -111,6 +112,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
     } catch {
       await clearTokens();
+      usePrefsStore.getState().resetFulfillmentSetup();
       set({
         customer: null,
         addresses: [],
@@ -226,8 +228,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
   },
 
-  updatePhone: async (phone) => {
-    const customer = await updateMyPhone(phone);
+  updatePhone: async (phone, otp) => {
+    const customer = await confirmPhoneChange({ phone, otp });
     set({ customer });
   },
 

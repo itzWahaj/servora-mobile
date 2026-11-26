@@ -40,7 +40,7 @@ import {
   cityFromAddress,
   formatOperatingHours,
 } from "@/lib/restaurantDisplay";
-import { isValidPkMobile, normalizePkMobile } from "@/lib/phone";
+import { PhoneEditModal } from "@/components/PhoneEditModal";
 import type { Address, LoyaltySummary } from "@/types";
 
 export default function ProfileScreen() {
@@ -51,7 +51,6 @@ export default function ProfileScreen() {
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
   const logout = useAuthStore((s) => s.logout);
   const addAddress = useAuthStore((s) => s.addAddress);
-  const updatePhone = useAuthStore((s) => s.updatePhone);
   const restaurant = useRestaurantStore((s) => s.restaurant);
   const favoriteCount = useFavoritesStore((s) => s.ids.length);
   const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
@@ -117,48 +116,8 @@ export default function ProfileScreen() {
   const [deletePassword, setDeletePassword] = useState("");
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [phoneModal, setPhoneModal] = useState(false);
-  const [phoneDraft, setPhoneDraft] = useState("");
-  const [phoneError, setPhoneError] = useState("");
-  const [phoneBusy, setPhoneBusy] = useState(false);
 
   const hasPhone = Boolean(customer?.phone?.trim());
-
-  const openPhoneModal = () => {
-    setPhoneDraft(normalizePkMobile(customer?.phone || ""));
-    setPhoneError("");
-    setPhoneModal(true);
-  };
-
-  const handleSavePhone = async () => {
-    const normalized = normalizePkMobile(phoneDraft);
-    if (!normalized) {
-      setPhoneError("Enter your mobile number");
-      return;
-    }
-    if (!isValidPkMobile(normalized)) {
-      setPhoneError("Use format 03######### (11 digits)");
-      return;
-    }
-    setPhoneBusy(true);
-    setPhoneError("");
-    try {
-      await updatePhone(normalized);
-      setPhoneModal(false);
-      showAlert(
-        hasPhone ? "Phone number updated." : "Phone number saved.",
-        "Profile"
-      );
-    } catch (e) {
-      setPhoneError(
-        errorMessage(
-          e,
-          "Couldn’t save that number. It may already be on another account."
-        )
-      );
-    } finally {
-      setPhoneBusy(false);
-    }
-  };
 
   const contactPhone = restaurant?.phone || "";
   const contactAddress = restaurant?.address || "";
@@ -257,7 +216,7 @@ export default function ProfileScreen() {
               {customer?.name || "Customer"}
             </Text>
             <Pressable
-              onPress={openPhoneModal}
+              onPress={() => setPhoneModal(true)}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={
@@ -599,57 +558,16 @@ export default function ProfileScreen() {
         ) : null}
       </ScrollView>
 
-      <Modal visible={phoneModal} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {hasPhone ? "Edit phone" : "Add phone"}
-              </Text>
-              <Pressable
-                onPress={() => !phoneBusy && setPhoneModal(false)}
-                accessibilityLabel="Close"
-              >
-                <X size={20} color="#3A2018" />
-              </Pressable>
-            </View>
-            <Text style={styles.deleteModalCopy}>
-              We’ll use this for delivery and order updates. Google sign-in
-              doesn’t share your number, so you can add it here.
-            </Text>
-            <TextInput
-              style={[styles.input, phoneError ? styles.inputError : null]}
-              placeholder="03#########"
-              placeholderTextColor="#806D63"
-              keyboardType="phone-pad"
-              value={phoneDraft}
-              onChangeText={(t) => {
-                setPhoneDraft(normalizePkMobile(t));
-                setPhoneError("");
-              }}
-              editable={!phoneBusy}
-              maxLength={11}
-              autoComplete="tel"
-            />
-            {phoneError ? (
-              <Text style={styles.fieldError}>{phoneError}</Text>
-            ) : null}
-            <Pressable
-              style={[styles.primaryBtn, phoneBusy && { opacity: 0.6 }]}
-              disabled={phoneBusy}
-              onPress={() => {
-                void handleSavePhone();
-              }}
-            >
-              {phoneBusy ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryBtnText}>Save phone</Text>
-              )}
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+      <PhoneEditModal
+        visible={phoneModal}
+        onClose={() => setPhoneModal(false)}
+        onSuccess={() => {
+          showAlert(
+            hasPhone ? "Phone number updated." : "Phone number saved.",
+            "Profile"
+          );
+        }}
+      />
 
       <Modal visible={deleteModal} transparent animationType="fade">
         <View style={styles.modalOverlay}>
@@ -1207,6 +1125,32 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontWeight: "800",
     fontSize: 14,
+  },
+  phoneSheetRoot: {
+    flex: 1,
+    justifyContent: "flex-end",
+  },
+  phoneSheetBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(43, 26, 21, 0.45)",
+  },
+  phoneSheetCard: {
+    backgroundColor: "#FFFCF7",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    gap: 10,
+  },
+  phoneSheetHandle: {
+    alignSelf: "center",
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E9DED5",
+    marginBottom: 6,
   },
   modalOverlay: {
     flex: 1,

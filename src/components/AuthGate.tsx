@@ -210,7 +210,7 @@ export function AuthGate() {
   const register = useAuthStore((s) => s.register);
   const isAuthLoading = useAuthStore((s) => s.isAuthLoading);
 
-  const [mode, setMode] = useState<Mode>("register");
+  const [mode, setMode] = useState<Mode>("login");
   const [screen, setScreen] = useState<AuthScreen>("auth");
   const [resetStep, setResetStep] = useState<ResetStep>("request");
   const [resetDir, setResetDir] = useState<ResetDir>("forward");

@@ -3,22 +3,30 @@ import {
   View,
   Text,
   ScrollView,
-  TextInput,
+  FlatList,
   Pressable,
   Image,
   StyleSheet,
-  ActivityIndicator,
   RefreshControl,
   Modal,
   type GestureResponderEvent,
+  type ListRenderItemInfo,
 } from "react-native";
+import Animated, {
+  Easing,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
-  Search,
   Plus,
   Sparkles,
   ShoppingBag,
@@ -36,7 +44,7 @@ import { usePrefsStore, type MenuFilter } from "@/stores/usePrefsStore";
 import { resolveMenuImageUrl, resolveCategoryImageUrl } from "@/lib/menuImages";
 import { StoreStatusBanner } from "@/components/StoreStatusBanner";
 import { FavoriteButton } from "@/components/FavoriteButton";
-import { FulfillmentBar } from "@/components/FulfillmentBar";
+import { HomeSearch, HomeSearchButton } from "@/components/HomeSearch";
 import { MenuSkeletonList } from "@/components/Skeleton";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { ScreenTransition } from "@/components/ScreenTransition";
@@ -47,7 +55,119 @@ import {
   measureCenter,
   type CartFly,
 } from "@/components/AddToCartFly";
-import { CartItemModifier, MenuItem } from "@/types";
+import { CartItemModifier, Category, MenuItem } from "@/types";
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
+type MenuItemRowProps = {
+  item: MenuItem;
+  index: number;
+  /** Bumps when filter/category/search changes so the list re-enters. */
+  animKey: string;
+  categories: Category[];
+  onOpen: (item: MenuItem) => void;
+  onQuickAdd: (item: MenuItem, event?: GestureResponderEvent) => void;
+};
+
+function MenuItemRow({
+  item,
+  index,
+  animKey,
+  categories,
+  onOpen,
+  onQuickAdd,
+}: MenuItemRowProps) {
+  const progress = useSharedValue(0);
+  const press = useSharedValue(0);
+
+  useEffect(() => {
+    progress.value = 0;
+    // First screenful staggers; items revealed while scrolling pop in immediately.
+    const delay = index < 10 ? index * 55 : 0;
+    progress.value = withDelay(
+      delay,
+      withSpring(1, { damping: 16, stiffness: 150, mass: 0.85 })
+    );
+  }, [item.id, animKey, index, progress]);
+
+  const enterStyle = useAnimatedStyle(() => {
+    const p = progress.value;
+    return {
+      opacity: interpolate(p, [0, 1], [0, 1]),
+      transform: [
+        { translateY: interpolate(p, [0, 1], [28, 0]) },
+        { scale: interpolate(p, [0, 1], [0.94, 1]) },
+      ],
+    };
+  });
+
+  const pressStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: interpolate(press.value, [0, 1], [1, 0.972]) }],
+  }));
+
+  return (
+    <Animated.View style={[styles.itemCardWrap, enterStyle]}>
+      <AnimatedPressable
+        style={[styles.itemCard, pressStyle]}
+        onPress={() => onOpen(item)}
+        onPressIn={() => {
+          press.value = withTiming(1, {
+            duration: 110,
+            easing: Easing.out(Easing.quad),
+          });
+        }}
+        onPressOut={() => {
+          press.value = withSpring(0, { damping: 16, stiffness: 220 });
+        }}
+      >
+        <View style={styles.itemImageWrap}>
+          <Image
+            source={{
+              uri: resolveMenuImageUrl(item, categories ?? []),
+            }}
+            style={styles.itemImage}
+          />
+          <View style={styles.favAbsolute}>
+            <FavoriteButton itemId={item.id} size={16} />
+          </View>
+          <View style={styles.prepBadge}>
+            <Clock size={10} color="#3A2018" />
+            <Text style={styles.prepBadgeText}>{item.prep_time_minutes}m</Text>
+          </View>
+        </View>
+        <View style={styles.itemDetails}>
+          <View style={styles.itemHeader}>
+            <Text style={styles.itemName} numberOfLines={1}>
+              {item.name}
+            </Text>
+            {item.is_featured && (
+              <View style={styles.featuredTag}>
+                <Sparkles size={10} color="#D9A51C" />
+                <Text style={styles.featuredTagText}>Chef Choice</Text>
+              </View>
+            )}
+          </View>
+
+          <Text style={styles.itemDesc} numberOfLines={2}>
+            {item.description}
+          </Text>
+
+          <View style={styles.itemFooter}>
+            <Text style={styles.itemPrice}>Rs. {item.price}</Text>
+
+            <Pressable
+              style={styles.customizeBtn}
+              onPress={(e) => onQuickAdd(item, e)}
+            >
+              <Plus size={14} color="#FFFFFF" strokeWidth={3} />
+              <Text style={styles.customizeBtnText}>Add</Text>
+            </Pressable>
+          </View>
+        </View>
+      </AnimatedPressable>
+    </Animated.View>
+  );
+}
 
 const FILTERS: {
   id: MenuFilter;
@@ -73,6 +193,7 @@ export default function MenuScreen() {
   const insets = useSafeAreaInsets();
   const { itemId: itemIdParam } = useLocalSearchParams<{ itemId?: string }>();
   const [selectedCatId, setSelectedCatId] = useState<number | "all">("all");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<MenuFilter>("all");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -85,6 +206,7 @@ export default function MenuScreen() {
   const categories = useMenuStore((s) => s.categories);
   const menuItems = useMenuStore((s) => s.menuItems);
   const isLoading = useMenuStore((s) => s.isLoading);
+  const hydrated = useMenuStore((s) => s.hydrated);
   const error = useMenuStore((s) => s.error);
   const fetchMenu = useMenuStore((s) => s.fetchMenu);
   const pendingCategoryId = useMenuStore((s) => s.pendingCategoryId);
@@ -94,11 +216,10 @@ export default function MenuScreen() {
   const itemCount = useCartStore((s) => s.getItemCount());
   const favoriteIds = useFavoritesStore((s) => s.ids);
   const syncFavorites = useFavoritesStore((s) => s.syncFromServer);
-  const recentSearches = usePrefsStore((s) => s.recentSearches);
   const addRecentSearch = usePrefsStore((s) => s.addRecentSearch);
-  const clearRecentSearches = usePrefsStore((s) => s.clearRecentSearches);
 
   useEffect(() => {
+    // Warm from cache immediately; network refresh is silent when cached.
     void fetchMenu();
   }, [fetchMenu]);
 
@@ -107,16 +228,12 @@ export default function MenuScreen() {
   }, [fetchMenu, syncFavorites]);
   const { refreshControlProps } = usePullToRefresh(onPullRefresh);
 
+  const listAnimKey = `${selectedCatId}-${filter}-${menuItems.length}`;
+
   const filteredItems = useMemo(() => {
     return (menuItems ?? []).filter((item) => {
       const matchesCat =
         selectedCatId === "all" || item.category_id === selectedCatId;
-      const q = search.trim().toLowerCase();
-      const matchesSearch =
-        !q ||
-        item.name.toLowerCase().includes(q) ||
-        (item.description || "").toLowerCase().includes(q) ||
-        (item.tags || []).some((t) => t.toLowerCase().includes(q));
 
       let matchesFilter = true;
       if (filter === "featured") matchesFilter = item.is_featured;
@@ -130,13 +247,38 @@ export default function MenuScreen() {
           /spicy|hot|chilli/i.test(item.description || "");
       }
 
-      return matchesCat && matchesSearch && matchesFilter;
+      return matchesCat && matchesFilter;
     });
-  }, [menuItems, selectedCatId, search, filter, favoriteIds]);
+  }, [menuItems, selectedCatId, filter, favoriteIds]);
+
+  const searchQuery = search.trim().toLowerCase();
+  const searchResults =
+    searchQuery.length >= 2
+      ? (menuItems ?? []).filter(
+          (i) =>
+            i.name.toLowerCase().includes(searchQuery) ||
+            (i.description || "").toLowerCase().includes(searchQuery) ||
+            (i.tags || []).some((t) => t.toLowerCase().includes(searchQuery))
+        )
+      : [];
+
+  const closeSearch = useCallback(() => {
+    if (search.trim()) addRecentSearch(search);
+    setSearchOpen(false);
+    setSearch("");
+  }, [addRecentSearch, search]);
 
   const handleOpenCustomize = useCallback((item: MenuItem) => {
     setCustomizingItem(item);
   }, []);
+
+  const handleSearchSelect = useCallback(
+    (item: MenuItem) => {
+      closeSearch();
+      handleOpenCustomize(item);
+    },
+    [closeSearch, handleOpenCustomize]
+  );
 
   const scrollToCategory = useCallback((id: number | "all") => {
     const key = String(id);
@@ -200,18 +342,21 @@ export default function MenuScreen() {
     [categories]
   );
 
-  const handleQuickAdd = (item: MenuItem, event?: GestureResponderEvent) => {
-    const { pageX, pageY } = event?.nativeEvent ?? {};
-    // Items with modifiers open the sheet; plain items fly straight into cart
-    if (item.modifiers && item.modifiers.length > 0) {
-      handleOpenCustomize(item);
-      return;
-    }
-    addItem(item, [], 1);
-    if (typeof pageX === "number" && typeof pageY === "number") {
-      void launchFly(item, pageX, pageY);
-    }
-  };
+  const handleQuickAdd = useCallback(
+    (item: MenuItem, event?: GestureResponderEvent) => {
+      const { pageX, pageY } = event?.nativeEvent ?? {};
+      // Items with modifiers open the sheet; plain items fly straight into cart
+      if (item.modifiers && item.modifiers.length > 0) {
+        handleOpenCustomize(item);
+        return;
+      }
+      addItem(item, [], 1);
+      if (typeof pageX === "number" && typeof pageY === "number") {
+        void launchFly(item, pageX, pageY);
+      }
+    },
+    [addItem, handleOpenCustomize, launchFly]
+  );
 
   const handleCustomizeAdd = (
     item: MenuItem,
@@ -238,6 +383,56 @@ export default function MenuScreen() {
     })();
   };
 
+  const showSkeleton =
+    (!hydrated || isLoading) && menuItems.length === 0;
+
+  const renderMenuItem = useCallback(
+    ({ item, index }: ListRenderItemInfo<MenuItem>) => (
+      <MenuItemRow
+        item={item}
+        index={index}
+        animKey={listAnimKey}
+        categories={categories ?? []}
+        onOpen={handleOpenCustomize}
+        onQuickAdd={handleQuickAdd}
+      />
+    ),
+    [categories, handleOpenCustomize, handleQuickAdd, listAnimKey]
+  );
+
+  const listKeyExtractor = useCallback(
+    (item: MenuItem) => String(item.id),
+    []
+  );
+
+  const listEmpty = useMemo(() => {
+    if (showSkeleton) return <MenuSkeletonList />;
+    if (error && menuItems.length === 0) {
+      return (
+        <View style={styles.statusBox}>
+          <Text style={styles.statusError}>{error}</Text>
+          <Pressable
+            style={styles.retryButton}
+            onPress={() => void fetchMenu({ force: true })}
+          >
+            <Text style={styles.retryButtonText}>Retry</Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.statusBox}>
+        <Text style={styles.statusText}>
+          {menuItems.length === 0
+            ? "Menu is empty. Publish items from the admin panel."
+            : filter === "favorites"
+              ? "No saved dishes yet — tap the heart on any item."
+              : "No items match your filters."}
+        </Text>
+      </View>
+    );
+  }, [showSkeleton, error, menuItems.length, filter, fetchMenu]);
+
   return (
     <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScreenTransition route="/menu">
@@ -246,64 +441,41 @@ export default function MenuScreen() {
         subtitle="Pizza, fries, rolls & more"
         showBack
         right={
-          <View ref={cartRef} collapsable={false}>
+          <View style={styles.headerActions}>
+            <HomeSearchButton onPress={() => setSearchOpen(true)} />
             <Pressable
-              style={styles.cartBtn}
-              onPress={() => router.push("/cart")}
+              style={[
+                styles.filterButton,
+                filter !== "all" && styles.filterButtonActive,
+              ]}
+              onPress={() => setFiltersOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Open filters"
             >
-              <ShoppingBag size={18} color="#3A2018" />
-              {itemCount > 0 && (
-                <View style={styles.cartBadge}>
-                  <Text style={styles.cartBadgeText}>{itemCount}</Text>
-                </View>
-              )}
+              <SlidersHorizontal
+                size={16}
+                color={filter !== "all" ? "#FFFFFF" : "#3A2018"}
+              />
+              {filter !== "all" && <View style={styles.filterButtonDot} />}
             </Pressable>
+            <View ref={cartRef} collapsable={false}>
+              <Pressable
+                style={styles.cartBtn}
+                onPress={() => router.push("/cart")}
+              >
+                <ShoppingBag size={18} color="#3A2018" />
+                {itemCount > 0 && (
+                  <View style={styles.cartBadge}>
+                    <Text style={styles.cartBadgeText}>{itemCount}</Text>
+                  </View>
+                )}
+              </Pressable>
+            </View>
           </View>
         }
       />
 
-      <View style={styles.fulfillmentPad}>
-        <FulfillmentBar compact />
-      </View>
-
       <StoreStatusBanner compact />
-
-      {/* Search + Filters */}
-      <View style={styles.searchRow}>
-        <View style={styles.searchBar}>
-          <Search size={16} color="#806D63" />
-          <TextInput
-            placeholder="Search items, ingredients, toppings..."
-            placeholderTextColor="#806D63"
-            value={search}
-            onChangeText={setSearch}
-            onSubmitEditing={() => addRecentSearch(search)}
-            onBlur={() => addRecentSearch(search)}
-            style={styles.searchInput}
-            returnKeyType="search"
-          />
-          {search.length > 0 && (
-            <Pressable onPress={() => setSearch("")}>
-              <X size={16} color="#806D63" />
-            </Pressable>
-          )}
-        </View>
-        <Pressable
-          style={[
-            styles.filterButton,
-            filter !== "all" && styles.filterButtonActive,
-          ]}
-          onPress={() => setFiltersOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Open filters"
-        >
-          <SlidersHorizontal
-            size={16}
-            color={filter !== "all" ? "#FFFFFF" : "#3A2018"}
-          />
-          {filter !== "all" && <View style={styles.filterButtonDot} />}
-        </Pressable>
-      </View>
 
       {filter !== "all" && (
         <View style={styles.activeFilterBar}>
@@ -317,33 +489,6 @@ export default function MenuScreen() {
           >
             <Text style={styles.activeFilterClearText}>Clear</Text>
           </Pressable>
-        </View>
-      )}
-
-      {recentSearches.length > 0 && !search && (
-        <View style={styles.recentWrap}>
-          <View style={styles.recentHeader}>
-            <Text style={styles.recentLabel}>Recent</Text>
-            <Pressable onPress={clearRecentSearches}>
-              <Text style={styles.recentClear}>Clear</Text>
-            </Pressable>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.recentRow}
-          >
-            {recentSearches.map((q) => (
-              <Pressable
-                key={q}
-                style={styles.recentChip}
-                onPress={() => setSearch(q)}
-              >
-                <Clock size={12} color="#806D63" />
-                <Text style={styles.recentChipText}>{q}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
         </View>
       )}
 
@@ -419,93 +564,27 @@ export default function MenuScreen() {
       </View>
 
       {/* Menu Items List */}
-      <ScrollView
+      <FlatList
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
+        data={
+          showSkeleton || (error && menuItems.length === 0)
+            ? []
+            : filteredItems
+        }
+        extraData={listAnimKey}
+        keyExtractor={listKeyExtractor}
+        renderItem={renderMenuItem}
+        ListEmptyComponent={listEmpty}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl {...refreshControlProps} />}
-      >
-        {isLoading && menuItems.length === 0 ? (
-          <MenuSkeletonList />
-        ) : error && menuItems.length === 0 ? (
-          <View style={styles.statusBox}>
-            <Text style={styles.statusError}>{error}</Text>
-            <Pressable
-              style={styles.retryButton}
-              onPress={() => void fetchMenu({ force: true })}
-            >
-              <Text style={styles.retryButtonText}>Retry</Text>
-            </Pressable>
-          </View>
-        ) : filteredItems.length === 0 ? (
-          <View style={styles.statusBox}>
-            <Text style={styles.statusText}>
-              {menuItems.length === 0
-                ? "Menu is empty. Publish items from the admin panel."
-                : filter === "favorites"
-                  ? "No saved dishes yet — tap the heart on any item."
-                  : "No items match your filters."}
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.itemsGrid}>
-            {filteredItems.map((item) => (
-              <Pressable
-                key={item.id}
-                style={styles.itemCard}
-                onPress={() => handleOpenCustomize(item)}
-              >
-                <View style={styles.itemImageWrap}>
-                  <Image
-                    source={{
-                      uri: resolveMenuImageUrl(item, categories ?? []),
-                    }}
-                    style={styles.itemImage}
-                  />
-                  <View style={styles.favAbsolute}>
-                    <FavoriteButton itemId={item.id} size={16} />
-                  </View>
-                  <View style={styles.prepBadge}>
-                    <Clock size={10} color="#3A2018" />
-                    <Text style={styles.prepBadgeText}>
-                      {item.prep_time_minutes}m
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.itemDetails}>
-                  <View style={styles.itemHeader}>
-                    <Text style={styles.itemName} numberOfLines={1}>
-                      {item.name}
-                    </Text>
-                    {item.is_featured && (
-                      <View style={styles.featuredTag}>
-                        <Sparkles size={10} color="#D9A51C" />
-                        <Text style={styles.featuredTagText}>Chef Choice</Text>
-                      </View>
-                    )}
-                  </View>
-
-                  <Text style={styles.itemDesc} numberOfLines={2}>
-                    {item.description}
-                  </Text>
-
-                  <View style={styles.itemFooter}>
-                    <Text style={styles.itemPrice}>Rs. {item.price}</Text>
-
-                    <Pressable
-                      style={styles.customizeBtn}
-                      onPress={(e) => handleQuickAdd(item, e)}
-                    >
-                      <Plus size={14} color="#FFFFFF" strokeWidth={3} />
-                      <Text style={styles.customizeBtnText}>Add</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              </Pressable>
-            ))}
-          </View>
-        )}
-      </ScrollView>
+        initialNumToRender={10}
+        maxToRenderPerBatch={6}
+        windowSize={9}
+        // Keep rows mounted so enter animations play as you scroll.
+        removeClippedSubviews={false}
+        ItemSeparatorComponent={() => <View style={styles.itemSeparator} />}
+      />
 
       <Modal
         visible={filtersOpen}
@@ -644,6 +723,17 @@ export default function MenuScreen() {
         </View>
       </Modal>
 
+      <HomeSearch
+        visible={searchOpen}
+        query={search}
+        onQueryChange={setSearch}
+        onClose={closeSearch}
+        results={searchResults}
+        categories={categories ?? []}
+        onAdd={(item, e) => handleQuickAdd(item, e)}
+        onSelect={handleSearchSelect}
+      />
+
       <ItemCustomizeModal
         item={customizingItem}
         categories={categories ?? []}
@@ -667,13 +757,14 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFCF7",
   },
-  fulfillmentPad: {
-    paddingHorizontal: 16,
-    paddingBottom: 8,
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
   cartBtn: {
-    width: 38,
-    height: 38,
+    width: 40,
+    height: 40,
     borderRadius: 12,
     backgroundColor: "#F5EDE4",
     alignItems: "center",
@@ -697,40 +788,14 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "900",
   },
-  searchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginHorizontal: 16,
-    marginTop: 4,
-    gap: 8,
-  },
-  searchBar: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    borderColor: "#E9DED5",
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    gap: 8,
-  },
-  searchInput: {
-    flex: 1,
-    color: "#2B1A15",
-    fontSize: 12,
-    paddingVertical: 0,
-  },
   filterButton: {
     width: 40,
     height: 40,
-    borderRadius: 14,
+    borderRadius: 12,
     backgroundColor: "#F5EDE4",
-    borderWidth: 1,
-    borderColor: "#E9DED5",
     alignItems: "center",
     justifyContent: "center",
+    position: "relative",
   },
   filterButtonActive: {
     backgroundColor: "#3A2018",
@@ -1027,6 +1092,12 @@ const styles = StyleSheet.create({
   },
   itemsGrid: {
     gap: 12,
+  },
+  itemCardWrap: {
+    width: "100%",
+  },
+  itemSeparator: {
+    height: 12,
   },
   recentWrap: {
     paddingHorizontal: 16,

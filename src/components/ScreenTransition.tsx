@@ -15,7 +15,7 @@ type Props = {
 };
 
 const TAB_ORDER = ["/menu", "/cart", "/", "/orders", "/profile"] as const;
-const ENTER_MS = 260;
+const ENTER_MS = 320;
 const ENTER_EASE = Easing.bezier(0.22, 1, 0.36, 1);
 
 function tabIndex(path: string): number {
@@ -33,8 +33,7 @@ function routeMatches(pathname: string, route: string): boolean {
 }
 
 /**
- * Enter-only tab animation for expo-router UI Tabs (no NavigationContainer).
- * Focus is derived from pathname vs the screen's `route` prop.
+ * Enter animation when switching main tabs (and nested routes like /rewards).
  */
 export function ScreenTransition({ children, route }: Props) {
   const pathname = usePathname() || "/";
@@ -81,11 +80,11 @@ export function ScreenTransition({ children, route }: Props) {
     const p = progress.value;
     return {
       flex: 1,
-      opacity: 0.55 + p * 0.45,
+      opacity: 0.4 + p * 0.6,
       transform: [
-        { translateX: (1 - p) * dir.value * 40 },
-        { translateY: (1 - p) * 8 },
-        { scale: 0.975 + p * 0.025 },
+        { translateX: (1 - p) * dir.value * 56 },
+        { translateY: (1 - p) * 12 },
+        { scale: 0.96 + p * 0.04 },
       ],
     };
   });

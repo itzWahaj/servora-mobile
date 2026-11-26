@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -63,7 +63,7 @@ import { ItemCustomizeModal } from "@/components/ItemCustomizeModal";
 import { usePullToRefresh } from "@/hooks/usePullToRefresh";
 import { resolveMenuImageUrl } from "@/lib/menuImages";
 import { cityFromAddress } from "@/lib/restaurantDisplay";
-import { isValidPkMobile, normalizePkMobile } from "@/lib/phone";
+import { PhoneEditModal } from "@/components/PhoneEditModal";
 import {
   CartItem,
   CartItemModifier,
@@ -172,7 +172,6 @@ export default function CartScreen() {
   const addresses = useAuthStore((s) => s.addresses);
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
   const addAddress = useAuthStore((s) => s.addAddress);
-  const updatePhone = useAuthStore((s) => s.updatePhone);
   const placeOrder = useOrderStore((s) => s.placeOrder);
   const enqueueOfflineOrder = useOfflineOrderQueue((s) => s.enqueue);
   const isPlacing = useOrderStore((s) => s.isPlacing);
@@ -236,17 +235,12 @@ export default function CartScreen() {
     notes: string;
   } | null>(null);
   const [phoneModal, setPhoneModal] = useState(false);
-  const [phoneDraft, setPhoneDraft] = useState("");
-  const [phoneError, setPhoneError] = useState("");
-  const [phoneBusy, setPhoneBusy] = useState(false);
   const [placeAfterPhone, setPlaceAfterPhone] = useState(false);
 
   const accountPhone = (customer?.phone || "").trim();
   const hasAccountPhone = Boolean(accountPhone);
 
   const openPhoneGate = (thenPlace: boolean) => {
-    setPhoneDraft(normalizePkMobile(accountPhone));
-    setPhoneError("");
     setPlaceAfterPhone(thenPlace);
     setPhoneModal(true);
   };
@@ -312,7 +306,6 @@ export default function CartScreen() {
   const tax = getTax();
   const taxPct = Math.round(getTaxRate() * 100);
   const tip = getTip();
-  const grandTotal = getPayableTotal();
   const minOrder = getMinOrderAmount();
   const belowMin = !meetsMinOrder();
   const etaMins = restaurant?.estimated_delivery_minutes ?? 30;
@@ -340,20 +333,42 @@ export default function CartScreen() {
 
   const [voucherBusy, setVoucherBusy] = useState(false);
   const [voucherDiscount, setVoucherDiscount] = useState(0);
+  const [appliedVoucherCode, setAppliedVoucherCode] = useState("");
+
+  const clearVoucher = useCallback(() => {
+    setVoucherDiscount(0);
+    setAppliedVoucherCode("");
+  }, []);
+
+  const cartFingerprint = items
+    .map((i) => `${i.cart_id}:${i.quantity}:${i.item_total}`)
+    .join("|");
+  const cartFingerprintRef = useRef(cartFingerprint);
+
+  // Cart contents changed — drop stale discount; user can re-apply.
+  useEffect(() => {
+    if (cartFingerprintRef.current === cartFingerprint) return;
+    cartFingerprintRef.current = cartFingerprint;
+    clearVoucher();
+  }, [cartFingerprint, clearVoucher]);
+
+  const grandTotal = Math.max(0, getPayableTotal() - voucherDiscount);
+  const hasActiveVoucher =
+    voucherDiscount > 0 && appliedVoucherCode.trim().length > 0;
 
   const handleApplyVoucher = async (codeOverride?: string) => {
-    const code = (codeOverride ?? voucherCode).trim();
+    const code = (codeOverride ?? voucherCode).trim().toUpperCase();
     if (!code || voucherBusy) return;
-    if (codeOverride) setVoucherCode(code);
+    setVoucherCode(code);
     setVoucherBusy(true);
     try {
-      const subtotal = items.reduce((s, i) => s + i.item_total, 0);
+      const cartSubtotal = items.reduce((s, i) => s + i.item_total, 0);
       const result = await validateVoucher({
         code,
-        subtotal,
+        subtotal: cartSubtotal,
       });
       if (!result || result.discount_amount <= 0) {
-        setVoucherDiscount(0);
+        clearVoucher();
         showAlert(
           result?.message ||
             "No active voucher matches that code for this restaurant.",
@@ -361,14 +376,21 @@ export default function CartScreen() {
         );
         return;
       }
+      // One voucher at a time — new apply replaces any previous code.
+      setAppliedVoucherCode(code);
       setVoucherDiscount(result.discount_amount);
+      const replaced =
+        appliedVoucherCode &&
+        appliedVoucherCode.toUpperCase() !== code.toUpperCase();
       showAlert(
         result.message ||
-          `Voucher applied — Rs. ${result.discount_amount} off.`,
+          (replaced
+            ? `Replaced with ${code} — Rs. ${result.discount_amount} off.`
+            : `Voucher applied — Rs. ${result.discount_amount} off.`),
         "Voucher"
       );
     } catch (e) {
-      setVoucherDiscount(0);
+      clearVoucher();
       const msg = errorMessage(e, "");
       if (/not found|404|no such/i.test(msg)) {
         showAlert(
@@ -503,38 +525,14 @@ export default function CartScreen() {
     else if (step === "review") setStep("payment");
   };
 
-  const handleSaveCheckoutPhone = async () => {
-    const normalized = normalizePkMobile(phoneDraft);
-    if (!normalized) {
-      setPhoneError("Enter your mobile number");
-      return;
-    }
-    if (!isValidPkMobile(normalized)) {
-      setPhoneError("Use format 03######### (11 digits)");
-      return;
-    }
-    setPhoneBusy(true);
-    setPhoneError("");
-    try {
-      await updatePhone(normalized);
-      setPhoneModal(false);
-      const shouldPlace = placeAfterPhone;
-      setPlaceAfterPhone(false);
-      if (shouldPlace) {
-        await handlePlaceOrder();
-      } else if (step === "payment") {
-        setStep("review");
-        setOrderExpanded(false);
-      }
-    } catch (e) {
-      setPhoneError(
-        errorMessage(
-          e,
-          "Couldn’t save that number. It may already be on another account."
-        )
-      );
-    } finally {
-      setPhoneBusy(false);
+  const handlePhoneVerified = async () => {
+    const shouldPlace = placeAfterPhone;
+    setPlaceAfterPhone(false);
+    if (shouldPlace) {
+      await handlePlaceOrder();
+    } else if (step === "payment") {
+      setStep("review");
+      setOrderExpanded(false);
     }
   };
 
@@ -607,10 +605,9 @@ export default function CartScreen() {
           orderType,
           specialInstructions: kitchenNotes.trim(),
           tipAmount: tip,
-          voucherCode:
-            voucherDiscount > 0 && voucherCode.trim()
-              ? voucherCode.trim()
-              : undefined,
+          voucherCode: hasActiveVoucher
+            ? appliedVoucherCode.trim()
+            : undefined,
           transferReference: isTransferMethod(paymentMethod)
             ? transferReference.trim()
             : undefined,
@@ -631,10 +628,9 @@ export default function CartScreen() {
         orderType,
         specialInstructions: kitchenNotes.trim(),
         tipAmount: tip,
-        voucherCode:
-          voucherDiscount > 0 && voucherCode.trim()
-            ? voucherCode.trim()
-            : undefined,
+        voucherCode: hasActiveVoucher
+          ? appliedVoucherCode.trim()
+          : undefined,
         transferReference: isTransferMethod(paymentMethod)
           ? transferReference.trim()
           : undefined,
@@ -693,10 +689,9 @@ export default function CartScreen() {
             orderType,
             specialInstructions: kitchenNotes.trim(),
             tipAmount: tip,
-            voucherCode:
-              voucherDiscount > 0 && voucherCode.trim()
-                ? voucherCode.trim()
-                : undefined,
+            voucherCode: hasActiveVoucher
+              ? appliedVoucherCode.trim()
+              : undefined,
             transferReference: isTransferMethod(paymentMethod)
               ? transferReference.trim()
               : undefined,
@@ -768,6 +763,16 @@ export default function CartScreen() {
           <Text style={styles.billLabel}>Subtotal</Text>
           <Text style={styles.billValue}>Rs. {subtotal}</Text>
         </View>
+        {hasActiveVoucher ? (
+          <View style={styles.billRow}>
+            <Text style={styles.billLabel}>
+              Voucher ({appliedVoucherCode.toUpperCase()})
+            </Text>
+            <Text style={styles.billValueFree}>
+              −Rs. {voucherDiscount}
+            </Text>
+          </View>
+        ) : null}
         {rewardPointsReserved > 0 ? (
           <View style={styles.billRow}>
             <Text style={styles.billLabel}>Reward points</Text>
@@ -1392,26 +1397,51 @@ export default function CartScreen() {
 
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Voucher / Promo Code</Text>
+              <Text style={styles.voucherHint}>
+                Only one voucher can be applied per order.
+              </Text>
               <LiveVoucherBanner
                 compact
                 onSelectCode={(code) => {
                   void handleApplyVoucher(code);
                 }}
               />
-              {voucherDiscount > 0 ? (
-                <Text style={styles.voucherApplied}>
-                  Applied {voucherCode.toUpperCase()} — Rs. {voucherDiscount}{" "}
-                  off
-                </Text>
+              {hasActiveVoucher ? (
+                <View style={styles.voucherAppliedRow}>
+                  <Text style={styles.voucherApplied}>
+                    Applied {appliedVoucherCode.toUpperCase()} — Rs.{" "}
+                    {voucherDiscount} off
+                  </Text>
+                  <Pressable
+                    onPress={clearVoucher}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove voucher"
+                  >
+                    <Text style={styles.voucherRemove}>Remove</Text>
+                  </Pressable>
+                </View>
               ) : null}
               <View style={[styles.voucherRow, { marginTop: 10 }]}>
                 <TextInput
-                  placeholder="Enter promo code"
+                  placeholder={
+                    hasActiveVoucher
+                      ? "Enter another code to replace"
+                      : "Enter promo code"
+                  }
                   placeholderTextColor="#806D63"
                   value={voucherCode}
                   onChangeText={(t) => {
-                    setVoucherCode(t);
-                    setVoucherDiscount(0);
+                    setVoucherCode(t.toUpperCase());
+                    // Typing a different code clears the active discount until Apply.
+                    if (
+                      appliedVoucherCode &&
+                      t.trim().toUpperCase() !==
+                        appliedVoucherCode.toUpperCase()
+                    ) {
+                      setVoucherDiscount(0);
+                      setAppliedVoucherCode("");
+                    }
                   }}
                   autoCapitalize="characters"
                   style={styles.voucherInput}
@@ -1422,7 +1452,11 @@ export default function CartScreen() {
                   disabled={voucherBusy}
                 >
                   <Text style={styles.applyBtnText}>
-                    {voucherBusy ? "…" : "Apply"}
+                    {voucherBusy
+                      ? "…"
+                      : hasActiveVoucher
+                        ? "Replace"
+                        : "Apply"}
                   </Text>
                 </Pressable>
               </View>
@@ -1628,64 +1662,17 @@ export default function CartScreen() {
         submitLabel={editingCartId ? "Update item" : undefined}
       />
 
-      <Modal visible={phoneModal} transparent animationType="fade">
-        <View style={styles.phoneModalOverlay}>
-          <View style={styles.phoneModalCard}>
-            <View style={styles.phoneModalHeader}>
-              <Text style={styles.phoneModalTitle}>Phone required</Text>
-              <Pressable
-                onPress={() => {
-                  if (phoneBusy) return;
-                  setPhoneModal(false);
-                  setPlaceAfterPhone(false);
-                }}
-                accessibilityLabel="Close"
-              >
-                <X size={20} color="#3A2018" />
-              </Pressable>
-            </View>
-            <Text style={styles.phoneModalCopy}>
-              We need a mobile number on your account before placing the order —
-              for delivery and kitchen updates.
-            </Text>
-            <TextInput
-              style={[
-                styles.phoneInput,
-                phoneError ? styles.phoneInputError : null,
-              ]}
-              placeholder="03#########"
-              placeholderTextColor="#806D63"
-              keyboardType="phone-pad"
-              value={phoneDraft}
-              onChangeText={(t) => {
-                setPhoneDraft(normalizePkMobile(t));
-                setPhoneError("");
-              }}
-              editable={!phoneBusy}
-              maxLength={11}
-              autoComplete="tel"
-            />
-            {phoneError ? (
-              <Text style={styles.phoneFieldError}>{phoneError}</Text>
-            ) : null}
-            <Pressable
-              style={[styles.phoneSaveBtn, phoneBusy && { opacity: 0.6 }]}
-              disabled={phoneBusy}
-              onPress={() => {
-                void handleSaveCheckoutPhone();
-              }}
-            >
-              {phoneBusy ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.phoneSaveText}>
-                  {placeAfterPhone ? "Save & place order" : "Save & continue"}
-                </Text>
-              )}
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+      <PhoneEditModal
+        visible={phoneModal}
+        placeAfterSave={placeAfterPhone}
+        onClose={() => {
+          setPhoneModal(false);
+          setPlaceAfterPhone(false);
+        }}
+        onSuccess={() => {
+          void handlePhoneVerified();
+        }}
+      />
       </ScreenTransition>
     </SafeAreaView>
   );
@@ -1980,11 +1967,30 @@ const styles = StyleSheet.create({
   tipChipText: { fontSize: 12, fontWeight: "700", color: "#806D63" },
   tipChipTextActive: { color: "#FFFFFF" },
   voucherRow: { flexDirection: "row", gap: 8, marginTop: 4 },
-  voucherApplied: {
+  voucherHint: {
+    marginTop: 2,
+    marginBottom: 8,
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#806D63",
+  },
+  voucherAppliedRow: {
     marginTop: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  voucherApplied: {
+    flex: 1,
     fontSize: 12,
     fontWeight: "800",
     color: "#4D8A35",
+  },
+  voucherRemove: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#D9362B",
   },
   voucherInput: {
     flex: 1,
@@ -2097,17 +2103,29 @@ const styles = StyleSheet.create({
   summaryValueWarn: { color: "#D9362B" },
   phoneModalOverlay: {
     flex: 1,
+    justifyContent: "flex-end",
+  },
+  phoneModalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(43, 26, 21, 0.45)",
-    justifyContent: "center",
-    padding: 20,
   },
   phoneModalCard: {
     backgroundColor: "#FFFCF7",
-    borderRadius: 22,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     borderWidth: 1,
     borderColor: "#E9DED5",
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 8,
     gap: 10,
+  },
+  phoneModalHandle: {
+    alignSelf: "center",
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#E9DED5",
+    marginBottom: 6,
   },
   phoneModalHeader: {
     flexDirection: "row",

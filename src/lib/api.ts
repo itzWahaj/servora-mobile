@@ -772,7 +772,7 @@ export async function register(input: {
   });
 }
 
-/** Update signed-in user's phone (e.g. after Google sign-in). */
+/** Update signed-in user's phone (legacy / admin). Prefer OTP confirm. */
 export async function updateMyPhone(phone: string): Promise<CustomerProfile> {
   const normalized = phone.trim();
   await apiFetch(
@@ -780,6 +780,55 @@ export async function updateMyPhone(phone: string): Promise<CustomerProfile> {
     {
       method: "PATCH",
       body: JSON.stringify({ phone: normalized || null }),
+    },
+    true
+  );
+  return fetchMe();
+}
+
+/** Request email OTP before adding/changing phone (auth required). */
+export async function requestPhoneChange(phone: string): Promise<{
+  detail?: string;
+  email_hint?: string;
+  expires_in?: number;
+  resend_in?: number;
+}> {
+  return apiFetch(
+    "/api/auth/phone-change/request/",
+    {
+      method: "POST",
+      body: JSON.stringify({ phone: phone.trim() }),
+    },
+    true
+  );
+}
+
+/** Best-effort cancel when the customer leaves the phone OTP flow. */
+export async function cancelPhoneChange(): Promise<void> {
+  try {
+    await apiFetch(
+      "/api/auth/phone-change/cancel/",
+      { method: "POST", body: JSON.stringify({}) },
+      true
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Verify OTP and save the new phone number. */
+export async function confirmPhoneChange(input: {
+  phone: string;
+  otp: string;
+}): Promise<CustomerProfile> {
+  await apiFetch(
+    "/api/auth/phone-change/confirm/",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        phone: input.phone.trim(),
+        otp: input.otp.trim(),
+      }),
     },
     true
   );
@@ -1376,14 +1425,18 @@ export type LiveVoucher = {
   discount_value: number;
   max_discount: number | null;
   min_subtotal: number;
+  allow_guests: boolean;
+  allow_customers: boolean;
   valid_until: string | null;
 };
 
 /** Active promo codes published by the restaurant for this tenant. */
-export async function fetchLiveVouchers(): Promise<LiveVoucher[]> {
+export async function fetchLiveVouchers(
+  audience: "guest" | "customer" = "guest"
+): Promise<LiveVoucher[]> {
   try {
     const data = await apiFetch<unknown>(
-      `/api/vouchers/?restaurant_id=${TENANT.restaurantId}`,
+      `/api/vouchers/?restaurant_id=${TENANT.restaurantId}&audience=${audience}`,
       {},
       false
     );
@@ -1398,6 +1451,8 @@ export async function fetchLiveVouchers(): Promise<LiveVoucher[]> {
           ? Number(raw.max_discount)
           : null,
       min_subtotal: Number(raw.min_subtotal ?? 0),
+      allow_guests: raw.allow_guests !== false,
+      allow_customers: raw.allow_customers !== false,
       valid_until: raw.valid_until ? String(raw.valid_until) : null,
     }));
   } catch {

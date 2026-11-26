@@ -379,16 +379,15 @@ const DialPod = React.forwardRef(function DialPod(
             color="#FFF8EC"
             strokeWidth={isHome ? 2.5 : 2.2}
           />
-          {badge !== undefined && (
-            <View style={styles.badge}>
-              <Animated.Text style={styles.badgeText}>
-                {badge > 99 ? '99+' : badge}
-              </Animated.Text>
-            </View>
-          )}
-          {dot && <View style={styles.dot} />}
         </Animated.View>
       </Pressable>
+      {/* Outside Pressable + circular face so Android doesn’t clip badges. */}
+      {badge !== undefined ? (
+        <View style={styles.badge} pointerEvents="none">
+          <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
+        </View>
+      ) : null}
+      {dot ? <View style={styles.dot} pointerEvents="none" /> : null}
     </Animated.View>
   );
 });
@@ -749,19 +748,22 @@ function OmnitrixDial({
                       strokeWidth={2.6}
                     />
                   </Animated.View>
-                  {TABS[activeIndex]?.name === 'cart' &&
-                  itemCount > 0 &&
-                  !isOpen ? (
-                    <View style={styles.coreBadge}>
-                      <Animated.Text style={styles.badgeText}>
+                  {/* Always surface cart / active-order cues on the collapsed dial. */}
+                  {itemCount > 0 && !isOpen ? (
+                    <View style={styles.coreBadge} pointerEvents="none">
+                      <Text style={styles.badgeText}>
                         {itemCount > 99 ? '99+' : itemCount}
-                      </Animated.Text>
+                      </Text>
                     </View>
                   ) : null}
-                  {TABS[activeIndex]?.name === 'orders' &&
-                  hasActiveOrder &&
-                  !isOpen ? (
-                    <View style={styles.coreDot} />
+                  {hasActiveOrder && !isOpen ? (
+                    <View
+                      style={[
+                        styles.coreDot,
+                        itemCount > 0 && styles.coreDotWithBadge,
+                      ]}
+                      pointerEvents="none"
+                    />
                   ) : null}
                 </View>
               </Animated.View>
@@ -971,7 +973,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(217, 165, 28, 0.4)',
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
+    overflow: 'visible',
     shadowColor: '#E8C45A',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.25,
@@ -998,6 +1000,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 6,
+    overflow: 'visible',
     shadowColor: '#E8C45A',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.4,
@@ -1018,60 +1021,76 @@ const styles = StyleSheet.create({
     height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
   },
   coreBadge: {
-    position: 'absolute',
-    top: 2,
-    right: 2,
-    backgroundColor: '#D9362B',
-    borderRadius: 7,
-    minWidth: 14,
-    height: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 2,
-    borderWidth: 1.5,
-    borderColor: '#2B1A15',
-  },
-  coreDot: {
-    position: 'absolute',
-    top: 5,
-    right: 5,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#7BC45A',
-    borderWidth: 1.5,
-    borderColor: '#2B1A15',
-  },
-  badge: {
     position: 'absolute',
     top: -2,
     right: -2,
     backgroundColor: '#D9362B',
-    borderRadius: 7,
-    minWidth: 14,
-    height: 14,
+    borderRadius: 9,
+    minWidth: 18,
+    height: 18,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 2,
-    borderWidth: 1.5,
-    borderColor: '#2B1A15',
+    paddingHorizontal: 4,
+    borderWidth: 2,
+    borderColor: '#FFF8EC',
+    zIndex: 20,
+    elevation: 20,
   },
-  badgeText: {
-    color: '#FFFFFF',
-    fontSize: 8,
-    fontWeight: '900',
-  },
-  dot: {
+  coreDot: {
     position: 'absolute',
     top: 2,
     right: 2,
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#7BC45A',
-    borderWidth: 1.5,
-    borderColor: '#2B1A15',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#4D8A35',
+    borderWidth: 2,
+    borderColor: '#FFF8EC',
+    zIndex: 20,
+    elevation: 20,
+  },
+  coreDotWithBadge: {
+    // Keep the live-order cue visible beside the cart count.
+    top: 2,
+    right: undefined,
+    left: -2,
+  },
+  badge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    backgroundColor: '#D9362B',
+    borderRadius: 9,
+    minWidth: 18,
+    height: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    borderWidth: 2,
+    borderColor: '#FFF8EC',
+    zIndex: 20,
+    elevation: 20,
+  },
+  badgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '900',
+    lineHeight: 12,
+  },
+  dot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#4D8A35',
+    borderWidth: 2,
+    borderColor: '#FFF8EC',
+    zIndex: 20,
+    elevation: 20,
   },
 });

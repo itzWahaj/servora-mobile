@@ -1,6 +1,16 @@
 import { create } from "zustand";
 import { Category, MenuItem } from "@/types";
 import { fetchMenuCatalog } from "@/lib/api";
+import { persistGetJson, persistSetJson } from "@/lib/persist";
+
+const MENU_CACHE_KEY = "fl_menu_catalog_v1";
+const MEMORY_TTL_MS = 30_000;
+
+type MenuCachePayload = {
+  categories: Category[];
+  menuItems: MenuItem[];
+  updatedAt: string | null;
+};
 
 interface MenuState {
   categories: Category[];
@@ -9,10 +19,16 @@ interface MenuState {
   isLoading: boolean;
   error: string | null;
   lastFetchedAt: number | null;
+  hydrated: boolean;
   /** Set from Home so Menu can select that category on arrival */
   pendingCategoryId: number | null;
   setPendingCategoryId: (id: number | null) => void;
+  hydrate: () => Promise<void>;
   fetchMenu: (opts?: { force?: boolean }) => Promise<void>;
+}
+
+function persistCatalog(payload: MenuCachePayload) {
+  void persistSetJson(MENU_CACHE_KEY, payload);
 }
 
 export const useMenuStore = create<MenuState>((set, get) => ({
@@ -22,53 +38,90 @@ export const useMenuStore = create<MenuState>((set, get) => ({
   isLoading: false,
   error: null,
   lastFetchedAt: null,
+  hydrated: false,
   pendingCategoryId: null,
   setPendingCategoryId: (id) => set({ pendingCategoryId: id }),
 
+  hydrate: async () => {
+    if (get().hydrated) return;
+    try {
+      const cached = await persistGetJson<MenuCachePayload>(MENU_CACHE_KEY);
+      if (
+        cached &&
+        Array.isArray(cached.menuItems) &&
+        cached.menuItems.length > 0
+      ) {
+        set({
+          categories: Array.isArray(cached.categories)
+            ? cached.categories
+            : [],
+          menuItems: cached.menuItems,
+          updatedAt: cached.updatedAt ?? null,
+          hydrated: true,
+        });
+        return;
+      }
+    } catch {
+      /* ignore bad cache */
+    }
+    set({ hydrated: true });
+  },
+
   fetchMenu: async (opts) => {
-    const { lastFetchedAt, isLoading } = get();
-    // Avoid hammering the API on rapid tab switches (30s cache)
+    const { lastFetchedAt, isLoading, menuItems } = get();
+    // Avoid hammering the API on rapid tab switches (30s memory cache)
     if (
       !opts?.force &&
       lastFetchedAt &&
-      Date.now() - lastFetchedAt < 30_000 &&
-      get().menuItems.length > 0
+      Date.now() - lastFetchedAt < MEMORY_TTL_MS &&
+      menuItems.length > 0
     ) {
       return;
     }
     if (isLoading) return;
 
-    set({ isLoading: true, error: null });
+    const hasCache = menuItems.length > 0;
+    // Keep cached UI visible — only skeleton when we have nothing to show.
+    set({
+      isLoading: !hasCache,
+      error: null,
+    });
     try {
       const catalog = await fetchMenuCatalog();
       const categories = Array.isArray(catalog?.categories)
-        ? catalog.categories
+        ? catalog.categories.filter((c) => c.is_active !== false)
         : [];
-      const menuItems = Array.isArray(catalog?.menuItems)
-        ? catalog.menuItems
+      const nextItems = Array.isArray(catalog?.menuItems)
+        ? catalog.menuItems.filter((i) => i.is_available !== false)
         : [];
 
-      if (categories.length === 0 && menuItems.length === 0) {
+      if (categories.length === 0 && nextItems.length === 0) {
         throw new Error("Menu catalog returned empty or invalid data");
       }
 
+      const updatedAt = catalog.updatedAt ?? null;
       set({
-        categories: categories.filter((c) => c.is_active !== false),
-        menuItems: menuItems.filter((i) => i.is_available !== false),
-        updatedAt: catalog.updatedAt ?? null,
+        categories,
+        menuItems: nextItems,
+        updatedAt,
         isLoading: false,
         error: null,
         lastFetchedAt: Date.now(),
       });
+      persistCatalog({ categories, menuItems: nextItems, updatedAt });
     } catch (e) {
       const message =
         e instanceof Error ? e.message : "Could not load menu";
       const throttled = /throttl/i.test(message);
       set({
         isLoading: false,
-        error: throttled
-          ? message
-          : `${message}. Check EXPO_PUBLIC_MENU_API_URL / backend.`,
+        // Keep showing cache if we have it; only surface error when empty.
+        error:
+          get().menuItems.length > 0
+            ? null
+            : throttled
+              ? message
+              : `${message}. Check EXPO_PUBLIC_MENU_API_URL / backend.`,
       });
     }
   },

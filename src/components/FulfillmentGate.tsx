@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
+  LayoutChangeEvent,
   Platform,
   Pressable,
   ScrollView,
@@ -12,8 +13,20 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import Animated, {
+  Easing,
+  FadeInDown,
+  FadeInRight,
+  FadeOutLeft,
+  FadeOutUp,
+  LinearTransition,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import * as Location from "expo-location";
-import { Bike, MapPin, Navigation, Store } from "lucide-react-native";
+import { Bike, ChevronLeft, MapPin, Navigation, Store } from "lucide-react-native";
 import { TENANT } from "@/constants/tenant";
 import { getTenantLogo } from "@/constants/tenantLogo";
 import { formatGeocodedAddress } from "@/lib/formatGeocodedAddress";
@@ -26,9 +39,12 @@ import type { Address, OrderType } from "@/types";
 
 type Step = "type" | "address";
 
+const SPRING = { damping: 18, stiffness: 220, mass: 0.85 };
+const EASE = Easing.bezier(0.22, 1, 0.36, 1);
+
 /**
- * Post-login gate: choose Delivery vs Pickup, then (for delivery)
- * pick a saved address or add one manually / via GPS.
+ * Post-login gate only: choose Delivery vs Pickup, then (for delivery)
+ * pick / add an address. Never shown before AuthGate.
  */
 export function FulfillmentGate() {
   const restaurant = useRestaurantStore((s) => s.restaurant);
@@ -36,6 +52,7 @@ export function FulfillmentGate() {
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const setSelectedAddress = useAuthStore((s) => s.setSelectedAddress);
   const addAddress = useAuthStore((s) => s.addAddress);
+  const logout = useAuthStore((s) => s.logout);
 
   const orderType = usePrefsStore((s) => s.orderType);
   const setOrderType = usePrefsStore((s) => s.setOrderType);
@@ -65,6 +82,20 @@ export function FulfillmentGate() {
   const [approximate, setApproximate] = useState(false);
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [segWidth, setSegWidth] = useState(0);
+
+  const pillX = useSharedValue(0);
+  const heroPulse = useSharedValue(0);
+
+  useEffect(() => {
+    heroPulse.value = withTiming(1, { duration: 700, easing: EASE });
+  }, [heroPulse]);
+
+  useEffect(() => {
+    if (segWidth <= 0) return;
+    const half = segWidth / 2;
+    pillX.value = withSpring(draftType === "pickup" ? half : 0, SPRING);
+  }, [draftType, pillX, segWidth]);
 
   const brandLogo = getTenantLogo(restaurant?.logo_url);
   const displayName = restaurant?.name || TENANT.displayName;
@@ -172,7 +203,18 @@ export function FulfillmentGate() {
       });
       finishSetup();
     } catch (e) {
-      showAlert(errorMessage(e, "Could not save address."), "Address");
+      const msg = errorMessage(e, "Could not save address.");
+      const authFail =
+        /auth|credential|unauthorized|401|sign in|token|session/i.test(msg);
+      if (authFail) {
+        showAlert(
+          "Your session expired. Please sign in again to continue.",
+          "Sign in required"
+        );
+        void logout();
+        return;
+      }
+      showAlert(msg, "Address");
     } finally {
       setSaving(false);
     }
@@ -183,8 +225,30 @@ export function FulfillmentGate() {
     setShowForm(false);
   };
 
+  const onSegLayout = (e: LayoutChangeEvent) => {
+    setSegWidth(e.nativeEvent.layout.width);
+  };
+
+  const pillStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: pillX.value }],
+    width: segWidth > 0 ? segWidth / 2 : undefined,
+  }));
+
+  const heroStyle = useAnimatedStyle(() => ({
+    opacity: 0.35 + heroPulse.value * 0.65,
+    transform: [
+      { translateY: (1 - heroPulse.value) * 16 },
+      { scale: 0.96 + heroPulse.value * 0.04 },
+    ],
+  }));
+
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
+      <View style={styles.backdrop} pointerEvents="none">
+        <View style={styles.blobTop} />
+        <View style={styles.blobBottom} />
+      </View>
+
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -194,7 +258,7 @@ export function FulfillmentGate() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.hero}>
+          <Animated.View style={[styles.hero, heroStyle]}>
             <View style={styles.logoWrap}>
               <Image
                 source={brandLogo}
@@ -205,161 +269,183 @@ export function FulfillmentGate() {
             <Text style={styles.brand}>{displayName}</Text>
             <Text style={styles.tagline}>
               {step === "type"
-                ? "How would you like your order?"
-                : "Where should we deliver?"}
+                ? "How do you want your food today?"
+                : "Where should we bring it?"}
             </Text>
-          </View>
 
-          <View style={styles.card}>
+            <View style={styles.stepDots}>
+              <View
+                style={[styles.dot, step === "type" && styles.dotActive]}
+              />
+              <View style={styles.dotLine} />
+              <View
+                style={[
+                  styles.dot,
+                  step === "address" && styles.dotActive,
+                  draftType === "pickup" && step === "type" && styles.dotMuted,
+                ]}
+              />
+            </View>
+          </Animated.View>
+
+          <Animated.View
+            layout={LinearTransition.springify().damping(18)}
+            style={styles.card}
+          >
             {step === "type" ? (
-              <>
-                <Pressable
-                  style={[
-                    styles.choice,
-                    draftType === "delivery" && styles.choiceActive,
-                  ]}
-                  onPress={() => setDraftType("delivery")}
-                >
-                  <View
-                    style={[
-                      styles.choiceIcon,
-                      draftType === "delivery" && styles.choiceIconActive,
-                    ]}
+              <Animated.View
+                key="type"
+                entering={FadeInDown.duration(320).easing(EASE)}
+                exiting={FadeOutLeft.duration(180)}
+                style={styles.panel}
+              >
+                <View style={styles.segTrack} onLayout={onSegLayout}>
+                  {segWidth > 0 ? (
+                    <Animated.View style={[styles.segPill, pillStyle]} />
+                  ) : null}
+                  <Pressable
+                    style={styles.segBtn}
+                    onPress={() => setDraftType("delivery")}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: draftType === "delivery" }}
                   >
                     <Bike
-                      size={22}
-                      color={draftType === "delivery" ? "#FFF8EC" : "#3A2018"}
+                      size={18}
+                      color={draftType === "delivery" ? "#FFF8EC" : "#806D63"}
                     />
-                  </View>
-                  <View style={styles.choiceCopy}>
                     <Text
                       style={[
-                        styles.choiceTitle,
-                        draftType === "delivery" && styles.choiceTitleActive,
+                        styles.segText,
+                        draftType === "delivery" && styles.segTextActive,
                       ]}
                     >
                       Delivery
                     </Text>
-                    <Text
-                      style={[
-                        styles.choiceSub,
-                        draftType === "delivery" && styles.choiceSubActive,
-                      ]}
-                    >
-                      We’ll bring it to your door
-                    </Text>
-                  </View>
-                </Pressable>
-
-                <Pressable
-                  style={[
-                    styles.choice,
-                    draftType === "pickup" && styles.choiceActive,
-                  ]}
-                  onPress={() => setDraftType("pickup")}
-                >
-                  <View
-                    style={[
-                      styles.choiceIcon,
-                      draftType === "pickup" && styles.choiceIconActive,
-                    ]}
+                  </Pressable>
+                  <Pressable
+                    style={styles.segBtn}
+                    onPress={() => setDraftType("pickup")}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: draftType === "pickup" }}
                   >
                     <Store
-                      size={22}
-                      color={draftType === "pickup" ? "#FFF8EC" : "#3A2018"}
+                      size={18}
+                      color={draftType === "pickup" ? "#FFF8EC" : "#806D63"}
                     />
-                  </View>
-                  <View style={styles.choiceCopy}>
                     <Text
                       style={[
-                        styles.choiceTitle,
-                        draftType === "pickup" && styles.choiceTitleActive,
+                        styles.segText,
+                        draftType === "pickup" && styles.segTextActive,
                       ]}
                     >
                       Pickup
                     </Text>
-                    <Text
-                      style={[
-                        styles.choiceSub,
-                        draftType === "pickup" && styles.choiceSubActive,
-                      ]}
-                    >
-                      Collect from the lounge
-                    </Text>
-                  </View>
-                </Pressable>
+                  </Pressable>
+                </View>
 
-                {draftType === "pickup" ? (
-                  <View style={styles.pickupBox}>
-                    <Store size={14} color="#3A2018" />
-                    <Text style={styles.pickupText}>{pickupAddress}</Text>
-                  </View>
-                ) : null}
+                <Animated.View
+                  key={draftType}
+                  entering={FadeInRight.duration(280).easing(EASE)}
+                  style={styles.detailCard}
+                >
+                  {draftType === "delivery" ? (
+                    <>
+                      <View style={styles.detailIcon}>
+                        <Bike size={22} color="#3A2018" />
+                      </View>
+                      <Text style={styles.detailTitle}>Brought to your door</Text>
+                      <Text style={styles.detailBody}>
+                        Add an address next — we’ll use it for this and future
+                        orders.
+                      </Text>
+                    </>
+                  ) : (
+                    <>
+                      <View style={styles.detailIcon}>
+                        <Store size={22} color="#3A2018" />
+                      </View>
+                      <Text style={styles.detailTitle}>Collect in lounge</Text>
+                      <Text style={styles.detailBody}>{pickupAddress}</Text>
+                    </>
+                  )}
+                </Animated.View>
 
                 <Pressable
                   style={styles.primaryBtn}
                   onPress={continueFromType}
                 >
-                  <Text style={styles.primaryBtnText}>Continue</Text>
+                  <Text style={styles.primaryBtnText}>
+                    {draftType === "pickup"
+                      ? "Continue with pickup"
+                      : "Continue to address"}
+                  </Text>
                 </Pressable>
-              </>
+              </Animated.View>
             ) : (
-              <>
+              <Animated.View
+                key="address"
+                entering={FadeInDown.duration(320).easing(EASE)}
+                exiting={FadeOutUp.duration(180)}
+                style={styles.panel}
+              >
                 {!needsAddressOnly ? (
                   <Pressable
                     onPress={() => setStep("type")}
                     hitSlop={8}
-                    style={styles.backLinkWrap}
+                    style={styles.backRow}
                   >
-                    <Text style={styles.backLink}>
-                      ← Change delivery / pickup
-                    </Text>
+                    <ChevronLeft size={18} color="#806D63" />
+                    <Text style={styles.backLink}>Delivery / pickup</Text>
                   </Pressable>
                 ) : null}
 
                 {addresses.length > 0 && !showForm ? (
                   <>
                     <Text style={styles.sectionLabel}>Saved addresses</Text>
-                    {addresses.map((addr) => (
-                      <Pressable
+                    {addresses.map((addr, i) => (
+                      <Animated.View
                         key={addr.id}
-                        style={[
-                          styles.addrChip,
-                          selectedAddress?.id === addr.id &&
-                            styles.addrChipActive,
-                        ]}
-                        onPress={() => selectSaved(addr)}
+                        entering={FadeInDown.delay(i * 40).duration(260)}
                       >
-                        <MapPin
-                          size={14}
-                          color={
-                            selectedAddress?.id === addr.id
-                              ? "#FFF8EC"
-                              : "#3A2018"
-                          }
-                        />
-                        <View style={styles.addrChipCopy}>
-                          <Text
-                            style={[
-                              styles.addrChipTitle,
-                              selectedAddress?.id === addr.id &&
-                                styles.addrChipTitleActive,
-                            ]}
-                          >
-                            {addr.label}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.addrChipSub,
-                              selectedAddress?.id === addr.id &&
-                                styles.addrChipSubActive,
-                            ]}
-                            numberOfLines={2}
-                          >
-                            {addr.address_line_1}, {addr.city}
-                          </Text>
-                        </View>
-                      </Pressable>
+                        <Pressable
+                          style={[
+                            styles.addrChip,
+                            selectedAddress?.id === addr.id &&
+                              styles.addrChipActive,
+                          ]}
+                          onPress={() => selectSaved(addr)}
+                        >
+                          <MapPin
+                            size={14}
+                            color={
+                              selectedAddress?.id === addr.id
+                                ? "#FFF8EC"
+                                : "#3A2018"
+                            }
+                          />
+                          <View style={styles.addrChipCopy}>
+                            <Text
+                              style={[
+                                styles.addrChipTitle,
+                                selectedAddress?.id === addr.id &&
+                                  styles.addrChipTitleActive,
+                              ]}
+                            >
+                              {addr.label}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.addrChipSub,
+                                selectedAddress?.id === addr.id &&
+                                  styles.addrChipSubActive,
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {addr.address_line_1}, {addr.city}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      </Animated.View>
                     ))}
                     <Pressable
                       onPress={() => setShowForm(true)}
@@ -422,7 +508,7 @@ export function FulfillmentGate() {
                     ) : null}
                     {addresses.length > 0 ? (
                       <Pressable onPress={() => setShowForm(false)}>
-                        <Text style={styles.backLink}>
+                        <Text style={styles.backLinkCenter}>
                           Use a saved address instead
                         </Text>
                       </Pressable>
@@ -446,9 +532,9 @@ export function FulfillmentGate() {
                     </Text>
                   )}
                 </Pressable>
-              </>
+              </Animated.View>
             )}
-          </View>
+          </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -458,18 +544,40 @@ export function FulfillmentGate() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: "#FFFCF7" },
   flex: { flex: 1 },
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+    overflow: "hidden",
+  },
+  blobTop: {
+    position: "absolute",
+    top: -80,
+    right: -60,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: "rgba(217,165,28,0.12)",
+  },
+  blobBottom: {
+    position: "absolute",
+    bottom: -40,
+    left: -70,
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: "rgba(58,32,24,0.06)",
+  },
   scroll: {
     flexGrow: 1,
     paddingHorizontal: 20,
-    paddingTop: 24,
+    paddingTop: 20,
     paddingBottom: 40,
     justifyContent: "center",
   },
-  hero: { alignItems: "center", marginBottom: 22 },
+  hero: { alignItems: "center", marginBottom: 20 },
   logoWrap: {
-    width: 88,
-    height: 88,
-    borderRadius: 26,
+    width: 92,
+    height: 92,
+    borderRadius: 28,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: "#E9DED5",
@@ -477,13 +585,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     overflow: "hidden",
     marginBottom: 14,
+    shadowColor: "#3A2018",
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 3,
   },
-  logo: { width: 70, height: 70 },
+  logo: { width: 72, height: 72 },
   brand: {
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: "900",
     color: "#2B1A15",
     textAlign: "center",
+    letterSpacing: -0.4,
   },
   tagline: {
     marginTop: 8,
@@ -491,72 +605,113 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: "#806D63",
     textAlign: "center",
+    paddingHorizontal: 12,
+  },
+  stepDots: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 16,
+  },
+  dot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#E0D4C8",
+  },
+  dotActive: {
+    backgroundColor: "#D9A51C",
+    width: 18,
+  },
+  dotMuted: {
+    opacity: 0.35,
+  },
+  dotLine: {
+    width: 28,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: "#E9DED5",
   },
   card: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 24,
+    borderRadius: 26,
     borderWidth: 1,
     borderColor: "#E9DED5",
     padding: 18,
+    shadowColor: "#3A2018",
+    shadowOpacity: 0.06,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 2,
+  },
+  panel: {
     gap: 12,
   },
-  choice: {
+  segTrack: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 14,
-    padding: 14,
+    backgroundColor: "#F5EDE4",
     borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: "#E9DED5",
-    backgroundColor: "#FFFCF7",
+    padding: 4,
+    position: "relative",
   },
-  choiceActive: {
-    borderColor: "#3A2018",
+  segPill: {
+    position: "absolute",
+    top: 4,
+    bottom: 4,
+    left: 4,
+    borderRadius: 12,
     backgroundColor: "#3A2018",
   },
-  choiceIcon: {
+  segBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 12,
+    zIndex: 1,
+  },
+  segText: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: "#806D63",
+  },
+  segTextActive: {
+    color: "#FFF8EC",
+  },
+  detailCard: {
+    backgroundColor: "#FFFCF7",
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+    padding: 16,
+    gap: 8,
+    alignItems: "flex-start",
+  },
+  detailIcon: {
     width: 44,
     height: 44,
     borderRadius: 14,
-    backgroundColor: "#F5EDE4",
+    backgroundColor: "#FFF4DE",
     alignItems: "center",
     justifyContent: "center",
+    marginBottom: 2,
   },
-  choiceIconActive: {
-    backgroundColor: "rgba(255,248,236,0.16)",
-  },
-  choiceCopy: { flex: 1 },
-  choiceTitle: {
+  detailTitle: {
     fontSize: 16,
-    fontWeight: "800",
-    color: "#3A2018",
+    fontWeight: "900",
+    color: "#2B1A15",
   },
-  choiceTitleActive: { color: "#FFF8EC" },
-  choiceSub: {
-    marginTop: 2,
-    fontSize: 12,
-    color: "#806D63",
-  },
-  choiceSubActive: { color: "rgba(255,248,236,0.75)" },
-  pickupBox: {
-    flexDirection: "row",
-    gap: 8,
-    alignItems: "flex-start",
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: "#F5EDE4",
-  },
-  pickupText: {
-    flex: 1,
+  detailBody: {
     fontSize: 13,
-    lineHeight: 18,
-    color: "#3A2018",
+    lineHeight: 19,
+    color: "#806D63",
   },
   primaryBtn: {
     marginTop: 4,
     backgroundColor: "#3A2018",
     borderRadius: 14,
-    paddingVertical: 14,
+    paddingVertical: 15,
     alignItems: "center",
   },
   primaryBtnDisabled: { opacity: 0.45 },
@@ -564,7 +719,7 @@ const styles = StyleSheet.create({
     color: "#FFF8EC",
     fontSize: 14,
     fontWeight: "800",
-    letterSpacing: 0.3,
+    letterSpacing: 0.2,
   },
   secondaryBtn: {
     borderRadius: 14,
@@ -578,11 +733,22 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
   },
-  backLinkWrap: { marginBottom: 2 },
+  backRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    marginBottom: 2,
+  },
   backLink: {
     fontSize: 13,
     fontWeight: "700",
     color: "#806D63",
+  },
+  backLinkCenter: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#806D63",
+    textAlign: "center",
   },
   sectionLabel: {
     fontSize: 12,

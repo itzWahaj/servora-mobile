@@ -393,7 +393,7 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: 40,
     height: 40,
-    borderRadius: 14,
+    borderRadius: 12,
     backgroundColor: '#F5EDE4',
     alignItems: 'center',
     justifyContent: 'center',

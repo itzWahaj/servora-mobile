@@ -1,6 +1,18 @@
 import React, { useState } from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
-import { Bike, Store, MapPin, ChevronDown } from "lucide-react-native";
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  Modal,
+} from "react-native";
+import {
+  Bike,
+  Store,
+  MapPin,
+  ChevronDown,
+  Check,
+} from "lucide-react-native";
 import { usePrefsStore } from "@/stores/usePrefsStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useRestaurantStore } from "@/stores/useRestaurantStore";
@@ -8,115 +20,186 @@ import { TENANT } from "@/constants/tenant";
 import { DeliveryAddressModal } from "@/components/DeliveryAddressModal";
 
 type Props = {
-  /** Tighter vertical spacing when nested under another header */
+  /** Kept for callers; home always uses the compact web-style row. */
   compact?: boolean;
 };
 
 /**
- * Delivery / Pickup switcher + destination line for Home, Menu, etc.
+ * Compact fulfillment line (web / Foodpanda style):
+ *   📍 Delivery to ▾
+ *      Home · address…  · ~30 min
+ *
+ * Tap the title to switch Delivery ↔ Pickup.
+ * Tap the address (delivery) to change destination.
  */
-export function FulfillmentBar({ compact = false }: Props) {
+export function FulfillmentBar(_props: Props) {
   const orderType = usePrefsStore((s) => s.orderType);
   const setOrderType = usePrefsStore((s) => s.setOrderType);
   const selectedAddress = useAuthStore((s) => s.selectedAddress);
   const restaurant = useRestaurantStore((s) => s.restaurant);
   const [addressModalOpen, setAddressModalOpen] = useState(false);
+  const [modeOpen, setModeOpen] = useState(false);
 
   const isPickup = orderType === "pickup";
+  const etaMins = restaurant?.estimated_delivery_minutes ?? 30;
 
-  const destLabel = isPickup
-    ? "Pickup"
-    : selectedAddress?.label || "Delivery";
+  const title = isPickup ? "Pickup at" : "Delivery to";
 
-  const destDetail = isPickup
-    ? restaurant?.address ||
-      `Collect at ${restaurant?.name || TENANT.displayName}`
+  const placeName = isPickup
+    ? restaurant?.name || TENANT.displayName
+    : selectedAddress?.label || "Address";
+
+  const placeDetail = isPickup
+    ? restaurant?.address || "Restaurant counter"
     : selectedAddress
       ? [selectedAddress.address_line_1, selectedAddress.city]
           .filter(Boolean)
           .join(", ")
       : "Add a delivery address";
 
-  const destRow = (
-    <>
-      <MapPin size={14} color="#8A5A28" style={styles.destPin} />
-      <View style={styles.destCopy}>
-        <Text style={styles.destLabel} numberOfLines={1}>
-          {destLabel}
-        </Text>
-        <Text style={styles.destDetail} numberOfLines={2}>
-          {destDetail}
-        </Text>
-      </View>
-      {!isPickup ? <ChevronDown size={16} color="#806D63" /> : null}
-    </>
-  );
+  const etaLabel = isPickup
+    ? `ready ~${Math.max(15, Math.round(etaMins * 0.6))} min`
+    : `eta ~${etaMins} min`;
+
+  const openDestination = () => {
+    if (isPickup) {
+      setModeOpen(true);
+      return;
+    }
+    setAddressModalOpen(true);
+  };
 
   return (
-    <View style={[styles.wrap, compact && styles.wrapCompact]}>
-      <View style={styles.switchRow}>
+    <View style={styles.wrap}>
+      <View style={styles.row}>
         <Pressable
-          style={[
-            styles.chip,
-            orderType === "delivery" && styles.chipActive,
-          ]}
-          onPress={() => setOrderType("delivery")}
+          style={styles.pinWrap}
+          onPress={() => setModeOpen(true)}
+          hitSlop={8}
           accessibilityRole="button"
-          accessibilityState={{ selected: orderType === "delivery" }}
-          accessibilityLabel="Delivery"
+          accessibilityLabel={`Change order type, currently ${title}`}
         >
-          <Bike
-            size={14}
-            color={orderType === "delivery" ? "#FFFFFF" : "#3A2018"}
-          />
-          <Text
-            style={[
-              styles.chipText,
-              orderType === "delivery" && styles.chipTextActive,
-            ]}
-          >
-            Delivery
-          </Text>
+          <MapPin size={16} color="#3A2018" strokeWidth={2.4} />
         </Pressable>
-        <Pressable
-          style={[styles.chip, orderType === "pickup" && styles.chipActive]}
-          onPress={() => setOrderType("pickup")}
-          accessibilityRole="button"
-          accessibilityState={{ selected: orderType === "pickup" }}
-          accessibilityLabel="Pickup"
-        >
-          <Store
-            size={14}
-            color={orderType === "pickup" ? "#FFFFFF" : "#3A2018"}
-          />
-          <Text
-            style={[
-              styles.chipText,
-              orderType === "pickup" && styles.chipTextActive,
-            ]}
+
+        <View style={styles.copy}>
+          <Pressable
+            style={styles.titleRow}
+            onPress={() => setModeOpen(true)}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={`Change order type, currently ${title}`}
           >
-            Pickup
-          </Text>
-        </Pressable>
+            <Text style={styles.title}>{title}</Text>
+            <ChevronDown size={14} color="#2B1A15" strokeWidth={2.6} />
+          </Pressable>
+
+          <Pressable
+            onPress={openDestination}
+            accessibilityRole="button"
+            accessibilityLabel={placeDetail}
+          >
+            <Text style={styles.subtitle} numberOfLines={1}>
+              <Text style={styles.placeStrong}>{placeName}</Text>
+              {" · "}
+              {placeDetail}
+              {" · "}
+              {etaLabel}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
-      {isPickup ? (
-        <View
-          style={styles.destRow}
-          accessibilityLabel="Pickup location"
-        >
-          {destRow}
+      <Modal
+        visible={modeOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModeOpen(false)}
+      >
+        <View style={styles.modeOverlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setModeOpen(false)}
+          />
+          <View style={styles.modeSheet}>
+            <Text style={styles.modeSheetTitle}>How do you want it?</Text>
+
+            <Pressable
+              style={[
+                styles.modeOption,
+                !isPickup && styles.modeOptionActive,
+              ]}
+              onPress={() => {
+                setOrderType("delivery");
+                setModeOpen(false);
+              }}
+            >
+              <View style={styles.modeIcon}>
+                <Bike size={16} color={!isPickup ? "#FFF8EC" : "#3A2018"} />
+              </View>
+              <View style={styles.modeCopy}>
+                <Text
+                  style={[
+                    styles.modeLabel,
+                    !isPickup && styles.modeLabelActive,
+                  ]}
+                >
+                  Delivery
+                </Text>
+                <Text
+                  style={[
+                    styles.modeHint,
+                    !isPickup && styles.modeHintActive,
+                  ]}
+                >
+                  Bring it to your address
+                </Text>
+              </View>
+              {!isPickup ? <Check size={16} color="#D9A51C" /> : null}
+            </Pressable>
+
+            <Pressable
+              style={[styles.modeOption, isPickup && styles.modeOptionActive]}
+              onPress={() => {
+                setOrderType("pickup");
+                setModeOpen(false);
+              }}
+            >
+              <View style={styles.modeIcon}>
+                <Store size={16} color={isPickup ? "#FFF8EC" : "#3A2018"} />
+              </View>
+              <View style={styles.modeCopy}>
+                <Text
+                  style={[
+                    styles.modeLabel,
+                    isPickup && styles.modeLabelActive,
+                  ]}
+                >
+                  Pickup
+                </Text>
+                <Text
+                  style={[styles.modeHint, isPickup && styles.modeHintActive]}
+                >
+                  Collect at the restaurant
+                </Text>
+              </View>
+              {isPickup ? <Check size={16} color="#D9A51C" /> : null}
+            </Pressable>
+
+            {!isPickup ? (
+              <Pressable
+                style={styles.changeAddressBtn}
+                onPress={() => {
+                  setModeOpen(false);
+                  setAddressModalOpen(true);
+                }}
+              >
+                <Text style={styles.changeAddressText}>Change address</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
-      ) : (
-        <Pressable
-          style={styles.destRow}
-          onPress={() => setAddressModalOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Delivery address"
-        >
-          {destRow}
-        </Pressable>
-      )}
+      </Modal>
 
       <DeliveryAddressModal
         visible={addressModalOpen}
@@ -128,70 +211,123 @@ export function FulfillmentBar({ compact = false }: Props) {
 
 const styles = StyleSheet.create({
   wrap: {
-    gap: 10,
+    width: "100%",
   },
-  wrapCompact: {
-    gap: 8,
-  },
-  switchRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  chip: {
+  row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: "#F3EBE3",
+    gap: 10,
+    paddingVertical: 2,
+    minWidth: 0,
+  },
+  pinWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  copy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    alignSelf: "flex-start",
+  },
+  title: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: "#2B1A15",
+    letterSpacing: -0.2,
+  },
+  subtitle: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#806D63",
+    lineHeight: 16,
+  },
+  placeStrong: {
+    fontWeight: "700",
+    color: "#5C463C",
+  },
+  modeOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(43, 26, 21, 0.4)",
+    justifyContent: "flex-end",
+  },
+  modeSheet: {
+    backgroundColor: "#FFFCF7",
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 28,
+    gap: 8,
     borderWidth: 1,
     borderColor: "#E9DED5",
   },
-  chipActive: {
+  modeSheetTitle: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: "#2B1A15",
+    marginBottom: 4,
+  },
+  modeOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    backgroundColor: "#F5EDE4",
+    borderWidth: 1,
+    borderColor: "#E9DED5",
+  },
+  modeOptionActive: {
     backgroundColor: "#3A2018",
     borderColor: "#3A2018",
   },
-  chipText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#3A2018",
-  },
-  chipTextActive: {
-    color: "#FFFFFF",
-  },
-  destRow: {
-    flexDirection: "row",
+  modeIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
     alignItems: "center",
-    gap: 10,
-    minWidth: 0,
-    width: "100%",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 14,
-    backgroundColor: "#F8F1EA",
-    borderWidth: 1,
-    borderColor: "#E9DED5",
+    justifyContent: "center",
+    backgroundColor: "rgba(255,248,236,0.12)",
   },
-  destPin: {
-    marginTop: 1,
-  },
-  destCopy: {
+  modeCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
   },
-  destLabel: {
-    fontSize: 11,
+  modeLabel: {
+    fontSize: 14,
     fontWeight: "800",
-    color: "#8A5A28",
-    letterSpacing: 0.2,
-    textTransform: "uppercase",
-  },
-  destDetail: {
-    fontSize: 13,
-    fontWeight: "600",
     color: "#2B1A15",
-    lineHeight: 18,
+  },
+  modeLabelActive: {
+    color: "#FFF8EC",
+  },
+  modeHint: {
+    marginTop: 1,
+    fontSize: 11,
+    fontWeight: "500",
+    color: "#806D63",
+  },
+  modeHintActive: {
+    color: "rgba(255,248,236,0.65)",
+  },
+  changeAddressBtn: {
+    marginTop: 4,
+    alignItems: "center",
+    paddingVertical: 10,
+  },
+  changeAddressText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#D9A51C",
   },
 });

@@ -19,11 +19,17 @@ const apiFlag = process.argv.indexOf("--api");
 const apiBase = (
   (apiFlag >= 0 ? process.argv[apiFlag + 1] : null) ||
   process.env.EXPO_PUBLIC_MENU_API_URL ||
-  "http://187.53.140.138:8003"
+  ""
 ).replace(/\/$/, "");
 
 if (!slug) {
   console.error("Usage: node scripts/fetch-tenant-logo.js <slug> [--api URL]");
+  process.exit(1);
+}
+if (!apiBase) {
+  console.error(
+    "Set EXPO_PUBLIC_MENU_API_URL or pass --api https://api.your-domain.com"
+  );
   process.exit(1);
 }
 

@@ -22,9 +22,17 @@ function positiveInt(value: unknown, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : fallback;
 }
 
-const DEFAULT_API =
-  process.env.EXPO_PUBLIC_MENU_API_URL?.replace(/\/$/, "") ||
-  "http://187.53.140.138:8003";
+const DEFAULT_API = (
+  process.env.EXPO_PUBLIC_MENU_API_URL ||
+  (extra.apiBaseUrl as string | undefined) ||
+  ""
+).replace(/\/$/, "");
+
+if (!DEFAULT_API && __DEV__) {
+  console.warn(
+    "[tenant] EXPO_PUBLIC_MENU_API_URL is unset — set it in .env / tenants/*.env"
+  );
+}
 
 /**
  * Locked tenant for this binary.

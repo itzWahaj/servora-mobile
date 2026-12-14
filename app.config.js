@@ -37,9 +37,15 @@ module.exports = () => {
     process.env.EXPO_PUBLIC_RESTAURANT_SLUG || "foodies-lounge";
   const restaurantName =
     process.env.EXPO_PUBLIC_RESTAURANT_NAME || base.name || "The Foodie's Lounge";
-  const apiBaseUrl = (
-    process.env.EXPO_PUBLIC_MENU_API_URL || "http://187.53.140.138:8003"
-  ).replace(/\/$/, "");
+  const apiBaseUrl = (process.env.EXPO_PUBLIC_MENU_API_URL || "").replace(
+    /\/$/,
+    ""
+  );
+  if (!apiBaseUrl) {
+    console.warn(
+      "[app.config] EXPO_PUBLIC_MENU_API_URL is unset — set it in tenants/*.env or EAS env"
+    );
+  }
   const androidPackage =
     process.env.EXPO_PUBLIC_ANDROID_PACKAGE ||
     base.android?.package ||

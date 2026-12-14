@@ -28,7 +28,6 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_MENU_API_URL": "http://187.53.140.138:8003",
         "EXPO_PUBLIC_RESTAURANT_ID": "1",
         "EXPO_PUBLIC_RESTAURANT_SLUG": "foodies-lounge",
         "EXPO_PUBLIC_RESTAURANT_NAME": "The Foodie's Lounge",

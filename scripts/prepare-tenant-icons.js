@@ -2,7 +2,7 @@
  * Pull restaurant.logo_url from the API and bake Android launcher icons.
  *
  *   node scripts/prepare-tenant-icons.js foodies-lounge
- *   node scripts/prepare-tenant-icons.js foodies-lounge --api http://187.53.140.138:8003
+ *   node scripts/prepare-tenant-icons.js foodies-lounge --api https://api.your-domain.com
  *
  * Soft-fails if the API has no logo and local icons already exist.
  */
